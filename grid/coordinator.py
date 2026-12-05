@@ -105,7 +105,9 @@ def auth(token):
         raise HTTPException(401,"bad grid token")
 
 # Read-only market data API consumed by other modules (Terminan) instead of SQL.
-app.include_router(market_api.build_router(lambda: db.pool, auth))
+from .live_feed import LiveHub
+live_hub = LiveHub(settings.bybit_ws_url)
+app.include_router(market_api.build_router(lambda: db.pool, auth, live_hub=live_hub))
 
 
 @app.get("/health")

@@ -53,6 +53,9 @@ Other modules read Grid's data only through these endpoints. Each takes the
 |---|---|
 | `GET /market/v1/instruments` | symbols, status, tick size |
 | `GET /market/v1/candles?symbol=&timeframe=1m..1d&limit=≤1000` | OHLC, buy/sell volume, delta, trades, POC (higher timeframes rolled up from 1m; POC from the summed footprint via Math), `minutes` stored, `complete` (bucket closed in the stored data) |
-| `GET /market/v1/footprint?symbol=&minutes=≤240` | footprint rows of the latest minutes |
+| `GET /market/v1/footprint?symbol=&minutes=≤240` or `&start_ms=&end_ms=` (≤24h) | footprint rows of the latest minutes or of a window |
+| `GET /market/v1/derivatives?symbol=&limit=≤1000` | mark/index price, open interest, funding, premium, long/short ratio |
+| `GET /market/v1/overview?symbols=A,B` | last price, 24h change and turnover, open interest (all Trading symbols when omitted) |
+| `WS /market/v1/live?symbols=A,B` (≤20) | live trades and sequence-checked order book relayed from Bybit; `gap` events on any continuity loss (`grid/live_feed.py`) |
 | `GET /market/v1/nodes` | fleet nodes and their last telemetry |
 | `GET /market/v1/research?symbol=&limit=≤200` | backtest results from `GRID_BACKTEST_ROOT/results/research_results.sqlite3`, read-only |
