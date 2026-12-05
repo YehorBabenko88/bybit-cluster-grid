@@ -96,6 +96,15 @@ def test_endpoints_against_postgres():
           CREATE TABLE {schema}.nodes(node_id text PRIMARY KEY, hostname text, last_seen timestamptz,
             cpu_pct double precision, ram_pct double precision, disk_free bigint, assigned_symbols integer);
           INSERT INTO {schema}.nodes VALUES ('n1','h',now(),1.5,2.5,100,4);
+          CREATE TABLE {schema}.ohlcv_1m(symbol text, ts timestamptz, open numeric, high numeric, low numeric,
+            close numeric, volume numeric, turnover numeric, PRIMARY KEY(symbol, ts));
+          INSERT INTO {schema}.ohlcv_1m VALUES ('BTCUSDT','2026-01-01 00:00+00',1,1,1,100,1,10),
+            ('BTCUSDT','2026-01-02 00:00+00',1,1,1,110,1,5),('BTCUSDT','2026-01-02 00:01+00',1,1,1,121,1,7);
+          CREATE TABLE {schema}.derivatives_metrics(symbol text, ts timestamptz, open_interest numeric,
+            funding_rate numeric, mark_price numeric, index_price numeric, basis numeric,
+            extra jsonb NOT NULL DEFAULT '{{}}', PRIMARY KEY(symbol, ts));
+          INSERT INTO {schema}.derivatives_metrics VALUES
+            ('BTCUSDT','2026-01-02 00:00+00',50,0.0001,120,119,NULL,'{{"premium_index":"0.001"}}');
         """)
         # 11 minutes 00:00..00:10; minute i trades at 100+i, footprint at 100+i.
         for i in range(11):
@@ -149,6 +158,18 @@ def test_endpoints_against_postgres():
             assert client.get("/market/v1/candles", params={"symbol": "x"}, headers=h).status_code == 400
             empty = client.get("/market/v1/candles", params={"symbol": "ETHUSDT"}, headers=h).json()
             assert empty["candles"] == []
+            window = client.get("/market/v1/footprint", params={"symbol": "BTCUSDT",
+                                "start_ms": int(T0.timestamp() * 1000), "end_ms": int(T0.timestamp() * 1000) + 120_000},
+                                headers=h).json()["rows"]
+            assert [r["price"] for r in window] == ["100", "101"]
+            assert client.get("/market/v1/footprint", params={"symbol": "BTCUSDT", "start_ms": 5, "end_ms": 4},
+                              headers=h).status_code == 400
+            d = client.get("/market/v1/derivatives", params={"symbol": "BTCUSDT"}, headers=h).json()["rows"]
+            assert (d[0]["oi"], d[0]["mark"], d[0]["premium"]) == ("50", "120", "0.001")
+            ov = client.get("/market/v1/overview", params={"symbols": "BTCUSDT,ETHUSDT"}, headers=h).json()["symbols"]
+            btc = next(o for o in ov if o["symbol"] == "BTCUSDT")
+            assert (btc["last"], btc["change_24h"], btc["turnover_24h"], btc["oi"]) == ("121", "0.21", "12", "50")  # 121 vs 100 at 24h earlier
+            assert next(o for o in ov if o["symbol"] == "ETHUSDT")["last"] is None
             nodes = client.get("/market/v1/nodes", headers=h).json()["nodes"]
             assert [n["node_id"] for n in nodes] == ["n1"] and nodes[0]["assigned_symbols"] == 4
     finally:

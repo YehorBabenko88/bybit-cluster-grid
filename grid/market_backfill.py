@@ -16,6 +16,7 @@ async def claim_backfill(pool):
               FROM market_backfill_state b
               LEFT JOIN instruments i ON i.symbol=b.symbol
               WHERE b.status IN ('queued','retry') AND COALESCE(i.status,'Retired')='Trading'
+                AND b.timeframe ~ '^[0-9]+$'
               ORDER BY b.updated_at
               FOR UPDATE OF b SKIP LOCKED LIMIT 1""")
             if not row:return None

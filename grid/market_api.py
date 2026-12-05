@@ -1,8 +1,9 @@
 """Read-only market data API: the only way other modules read Grid's data.
 
 Terminan, Meta and Strattester consume these endpoints instead of opening
-Grid's PostgreSQL or Strattester's result store directly. Besides market
-data the router serves fleet nodes and Strattester research results. Higher timeframes are rolled up from the stored
+Grid's PostgreSQL or the backtest result store directly. Besides market
+data the router serves fleet nodes, backtest (formerly Strattester) results,
+derivatives metrics, a market overview and the live trade/order-book WebSocket. Higher timeframes are rolled up from the stored
 1m candles; the POC of a rolled-up candle comes from the summed footprint
 through Math's ``volume_profile_poc`` (footprint tie policy: lowest price).
 """
@@ -16,7 +17,7 @@ import sqlite3
 from datetime import timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, WebSocket, WebSocketDisconnect
 
 API_VERSION = "grid.market.v1"
 SYMBOL = re.compile(r"^[A-Z0-9]{2,30}$")
@@ -76,7 +77,34 @@ SELECT run_id, symbol, strategy_id, strategy_version, created_at, metrics
 FROM research_results WHERE symbol=? ORDER BY created_at DESC LIMIT ?
 """
 MAX_RESULTS = 200
-RESULTS_DB_ENV = "GRID_STRATTESTER_RESULTS_DB"
+BACKTEST_ROOT_ENV = "GRID_BACKTEST_ROOT"
+
+FOOTPRINT_WINDOW_SQL = """
+SELECT ts, price, buy_volume, sell_volume, delta, volume, buy_count, sell_count
+FROM footprint_1m
+WHERE symbol=$1 AND ts >= $2 AND ts < $3
+ORDER BY ts, price
+"""
+
+DERIVATIVES_SQL = """
+SELECT ts, mark_price, index_price, open_interest, funding_rate, extra FROM (
+  SELECT * FROM derivatives_metrics WHERE symbol=$1 ORDER BY ts DESC LIMIT $2) d
+ORDER BY ts
+"""
+
+OVERVIEW_SQL = """
+SELECT s.symbol, last.ts, last.close, prev.close AS close_24h, vol.turnover, oi.open_interest
+FROM unnest($1::text[]) AS s(symbol)
+LEFT JOIN LATERAL (SELECT ts, close FROM ohlcv_1m o WHERE o.symbol=s.symbol ORDER BY ts DESC LIMIT 1) last ON true
+LEFT JOIN LATERAL (SELECT close FROM ohlcv_1m o WHERE o.symbol=s.symbol AND o.ts <= last.ts - interval '24 hours'
+                   ORDER BY ts DESC LIMIT 1) prev ON true
+LEFT JOIN LATERAL (SELECT sum(turnover) AS turnover FROM ohlcv_1m o
+                   WHERE o.symbol=s.symbol AND o.ts > last.ts - interval '24 hours') vol ON true
+LEFT JOIN LATERAL (SELECT open_interest FROM derivatives_metrics d WHERE d.symbol=s.symbol
+                   AND d.open_interest IS NOT NULL ORDER BY ts DESC LIMIT 1) oi ON true
+"""
+MAX_OVERVIEW_SYMBOLS = 500
+MAX_LIVE_SYMBOLS = 20
 
 INSTRUMENTS_SQL = """
 SELECT symbol, status, tick_size FROM instruments ORDER BY symbol LIMIT 5000
@@ -103,6 +131,11 @@ def bounded(value, upper):
     if not 1 <= number <= upper:
         raise HTTPException(400, f"limit must be 1..{upper}")
     return number
+
+
+def _ts(ms):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
 
 
 def _num(value):
@@ -182,7 +215,21 @@ def read_results(path, symbol, limit):
     return out
 
 
-def build_router(get_pool, authenticate, results_path=None):
+def _footprint_rows(rows):
+    return [{"t": int(r["ts"].timestamp() * 1000), "price": _num(r["price"]),
+             "buy_v": _num(r["buy_volume"]), "sell_v": _num(r["sell_volume"]),
+             "delta": _num(r["delta"]), "v": _num(r["volume"]),
+             "buy_n": r["buy_count"], "sell_n": r["sell_count"]} for r in rows]
+
+
+def _symbols(text, upper):
+    symbols = [validate_symbol(s) for s in (text or "").split(",") if s]
+    if not 1 <= len(symbols) <= upper:
+        raise HTTPException(400, f"1..{upper} symbols required")
+    return list(dict.fromkeys(symbols))
+
+
+def build_router(get_pool, authenticate, results_path=None, live_hub=None):
     """Routes under /market/v1. ``authenticate(token)`` raises on failure."""
     router = APIRouter(prefix="/market/v1")
 
@@ -214,17 +261,87 @@ def build_router(get_pool, authenticate, results_path=None):
                 "candles": shape_candles(rows[-count:], minutes, profiles)}
 
     @router.get("/footprint")
-    async def footprint(symbol: str, minutes: int = 60, x_grid_token: str = Header(default="")):
+    async def footprint(symbol: str, minutes: int = 60, start_ms: int | None = None,
+                        end_ms: int | None = None, x_grid_token: str = Header(default="")):
+        """Latest ``minutes``, or the window [start_ms, end_ms) of at most 24h."""
         authenticate(x_grid_token)
         validate_symbol(symbol)
-        span = bounded(minutes, MAX_FOOTPRINT_MINUTES)
         async with get_pool().acquire() as con:
-            rows = await con.fetch(FOOTPRINT_SQL, symbol, timedelta(minutes=span))
-        return {"api": API_VERSION, "symbol": symbol, "rows": [
-            {"t": int(r["ts"].timestamp() * 1000), "price": _num(r["price"]),
-             "buy_v": _num(r["buy_volume"]), "sell_v": _num(r["sell_volume"]),
-             "delta": _num(r["delta"]), "v": _num(r["volume"]),
-             "buy_n": r["buy_count"], "sell_n": r["sell_count"]} for r in rows]}
+            if start_ms is None and end_ms is None:
+                span = bounded(minutes, MAX_FOOTPRINT_MINUTES)
+                rows = await con.fetch(FOOTPRINT_SQL, symbol, timedelta(minutes=span))
+            else:
+                if start_ms is None or end_ms is None or not 0 <= start_ms < end_ms <= start_ms + 86_400_000:
+                    raise HTTPException(400, "start_ms < end_ms within 24h required")
+                rows = await con.fetch(FOOTPRINT_WINDOW_SQL, symbol, _ts(start_ms), _ts(end_ms))
+        return {"api": API_VERSION, "symbol": symbol, "rows": _footprint_rows(rows)}
+
+    @router.get("/derivatives")
+    async def derivatives(symbol: str, limit: int = 300, x_grid_token: str = Header(default="")):
+        authenticate(x_grid_token)
+        validate_symbol(symbol)
+        count = bounded(limit, MAX_CANDLES)
+        async with get_pool().acquire() as con:
+            rows = await con.fetch(DERIVATIVES_SQL, symbol, count)
+        out = []
+        for r in rows:
+            extra = r["extra"] if isinstance(r["extra"], dict) else json.loads(r["extra"] or "{}")
+            out.append({"t": int(r["ts"].timestamp() * 1000), "mark": _num(r["mark_price"]),
+                        "index": _num(r["index_price"]), "oi": _num(r["open_interest"]),
+                        "funding": _num(r["funding_rate"]), "premium": extra.get("premium_index"),
+                        "ls_buy": extra.get("long_short_buy_ratio"),
+                        "ls_sell": extra.get("long_short_sell_ratio")})
+        return {"api": API_VERSION, "symbol": symbol, "rows": out}
+
+    @router.get("/overview")
+    async def overview(symbols: str = "", x_grid_token: str = Header(default="")):
+        """Last price, 24h change and turnover, open interest per symbol.
+
+        Without ``symbols``: every instrument with status Trading.
+        """
+        authenticate(x_grid_token)
+        async with get_pool().acquire() as con:
+            if symbols:
+                names = _symbols(symbols, MAX_OVERVIEW_SYMBOLS)
+            else:
+                names = [r["symbol"] for r in await con.fetch(
+                    "SELECT symbol FROM instruments WHERE status='Trading' ORDER BY symbol LIMIT $1",
+                    MAX_OVERVIEW_SYMBOLS)]
+            rows = await con.fetch(OVERVIEW_SQL, names) if names else []
+        out = []
+        for r in rows:
+            close, prev = r["close"], r["close_24h"]
+            change = (close - prev) / prev if close is not None and prev else None
+            out.append({"symbol": r["symbol"], "t": int(r["ts"].timestamp() * 1000) if r["ts"] else None,
+                        "last": _num(close), "change_24h": _num(change), "turnover_24h": _num(r["turnover"]),
+                        "oi": _num(r["open_interest"])})
+        return {"api": API_VERSION, "symbols": out}
+
+    @router.websocket("/live")
+    async def live(websocket: WebSocket, symbols: str = ""):
+        """Live trades and order book; see grid.live_feed for the event format."""
+        try:
+            authenticate(websocket.headers.get("x-grid-token", ""))
+            names = _symbols(symbols, MAX_LIVE_SYMBOLS)
+        except HTTPException as exc:
+            await websocket.close(code=4401 if exc.status_code == 401 else 4400)
+            return
+        if live_hub is None:
+            await websocket.close(code=4503)
+            return
+        try:
+            sub = live_hub.subscribe(names)
+        except OverflowError:
+            await websocket.close(code=4429)
+            return
+        await websocket.accept()
+        try:
+            while True:
+                await websocket.send_json(await sub.queue.get())
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            await live_hub.unsubscribe(sub)
 
     @router.get("/nodes")
     async def nodes(x_grid_token: str = Header(default="")):
@@ -243,7 +360,11 @@ def build_router(get_pool, authenticate, results_path=None):
         authenticate(x_grid_token)
         validate_symbol(symbol)
         count = bounded(limit, MAX_RESULTS)
-        path = results_path if results_path is not None else os.environ.get(RESULTS_DB_ENV, "")
+        if results_path is not None:
+            path = results_path
+        else:
+            from .backtest.service import results_path as backtest_results
+            path = str(backtest_results(os.environ.get(BACKTEST_ROOT_ENV, "backtest")))
         try:
             rows = await asyncio.to_thread(read_results, path, symbol, count)
         except sqlite3.Error:
