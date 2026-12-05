@@ -26,7 +26,12 @@ async def reconcile_instruments(pool,current,*,retire_confirmations=3):
     Missing once is not delisting. A symbol is retired only after repeated
     successful snapshots omit it; historical data is retained.
     """
-    current_map={x["symbol"]:x for x in current}
+    current_map={}
+    for x in current:
+        sym=x["symbol"]
+        if sym in current_map:
+            raise ValueError("duplicate instrument symbol in discovery snapshot")
+        current_map[sym]=x
     async with pool.acquire() as c:
         rows=await c.fetch("SELECT symbol,status FROM instruments")
         known={r["symbol"]:r["status"] for r in rows}
