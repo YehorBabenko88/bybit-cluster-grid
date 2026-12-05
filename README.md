@@ -27,15 +27,22 @@ Never commit .env, Telegram tokens or generated DB/grid passwords. Bootstrap gen
 `candles_1m`: OHLC, aggressive buy/sell volume, delta, trade count, POC.
 `footprint_1m`: one row per symbol/minute/price tick with buy/sell volume, delta and counts.
 
-## Strattester (absorbed)
-The strategy-testing service formerly in `YehorBabenko88/strattester` now lives
-in [`strattester/`](strattester/) with its full Git history: backtest engine,
-research, strategies, service runtime and Windows ops scripts. It still installs
-as the `strattester` package (`pip install -e ./strattester`) and has its own
-workflow `.github/workflows/strattester.yml`. Root `pytest` runs Grid tests only.
-Strattester has its own Bybit market-data client (`strattester/strattester/marketdata`),
-which duplicates Grid's collector. Moving it onto Grid's canonical data is the
-next consolidation step.
+## Backtesting (`grid/backtest`, formerly Strattester)
+
+Strategy backtests and research run inside Grid on Grid's own history. The
+former Strattester repository is fully dissolved into Grid:
+
+| Strattester part | Now |
+|---|---|
+| engine, research, strategies, result/state persistence, job worker | `grid/backtest/` (`engine`, `research`, `strategies`, `persistence`, `runtime`) |
+| own Bybit client and SQLite/sharded market store | removed; history is read from Grid's `ohlcv_1m`, `candles_1m`, `derivatives_metrics` (`grid/backtest/market_store.py`) |
+| mark/index/premium price, open interest, funding, long/short ratio downloads | `grid/derivatives_backfill.py`, run by the archive service |
+| Windows service, installer, updater, Telegram, Tailscale, ops scripts | Grid's own installer, update manager and Telegram bot |
+
+Run the worker with `POSTGRES_DSN=... python -m grid.backtest worker`; queue a
+job with `python -m grid.backtest enqueue BTCUSDT legacy_grid 1.0`. Job state and
+results live under `GRID_BACKTEST_ROOT` (default `./backtest`); results are
+served by `/market/v1/research`. Strategy authoring: `docs/backtest-strategy-development.md`.
 
 ## Read API for other modules (`/market/v1`)
 
@@ -48,4 +55,4 @@ Other modules read Grid's data only through these endpoints. Each takes the
 | `GET /market/v1/candles?symbol=&timeframe=1m..1d&limit=≤1000` | OHLC, buy/sell volume, delta, trades, POC (higher timeframes rolled up from 1m; POC from the summed footprint via Math), `minutes` stored, `complete` (bucket closed in the stored data) |
 | `GET /market/v1/footprint?symbol=&minutes=≤240` | footprint rows of the latest minutes |
 | `GET /market/v1/nodes` | fleet nodes and their last telemetry |
-| `GET /market/v1/research?symbol=&limit=≤200` | Strattester results, read-only from `GRID_STRATTESTER_RESULTS_DB` |
+| `GET /market/v1/research?symbol=&limit=≤200` | backtest results from `GRID_BACKTEST_ROOT/results/research_results.sqlite3`, read-only |

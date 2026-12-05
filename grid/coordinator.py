@@ -104,7 +104,7 @@ def auth(token):
     if not constant_time_equal(token,configured):
         raise HTTPException(401,"bad grid token")
 
-# Read-only market data API consumed by Terminan/Meta/Strattester instead of SQL.
+# Read-only market data API consumed by other modules (Terminan) instead of SQL.
 app.include_router(market_api.build_router(lambda: db.pool, auth))
 
 

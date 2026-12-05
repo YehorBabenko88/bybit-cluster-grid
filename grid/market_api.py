@@ -1,8 +1,8 @@
 """Read-only market data API: the only way other modules read Grid's data.
 
 Terminan, Meta and Strattester consume these endpoints instead of opening
-Grid's PostgreSQL or Strattester's result store directly. Besides market
-data the router serves fleet nodes and Strattester research results. Higher timeframes are rolled up from the stored
+Grid's PostgreSQL or the backtest result store directly. Besides market
+data the router serves fleet nodes and backtest (formerly Strattester) results. Higher timeframes are rolled up from the stored
 1m candles; the POC of a rolled-up candle comes from the summed footprint
 through Math's ``volume_profile_poc`` (footprint tie policy: lowest price).
 """
@@ -76,7 +76,7 @@ SELECT run_id, symbol, strategy_id, strategy_version, created_at, metrics
 FROM research_results WHERE symbol=? ORDER BY created_at DESC LIMIT ?
 """
 MAX_RESULTS = 200
-RESULTS_DB_ENV = "GRID_STRATTESTER_RESULTS_DB"
+BACKTEST_ROOT_ENV = "GRID_BACKTEST_ROOT"
 
 INSTRUMENTS_SQL = """
 SELECT symbol, status, tick_size FROM instruments ORDER BY symbol LIMIT 5000
@@ -243,7 +243,11 @@ def build_router(get_pool, authenticate, results_path=None):
         authenticate(x_grid_token)
         validate_symbol(symbol)
         count = bounded(limit, MAX_RESULTS)
-        path = results_path if results_path is not None else os.environ.get(RESULTS_DB_ENV, "")
+        if results_path is not None:
+            path = results_path
+        else:
+            from .backtest.service import results_path as backtest_results
+            path = str(backtest_results(os.environ.get(BACKTEST_ROOT_ENV, "backtest")))
         try:
             rows = await asyncio.to_thread(read_results, path, symbol, count)
         except sqlite3.Error:
