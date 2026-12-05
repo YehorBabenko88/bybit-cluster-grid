@@ -13,21 +13,22 @@ from grid import market_api
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
-def row(bucket, o, h, l, c, buy, sell, minutes, poc=None):
+def row(bucket, o, h, l, c, buy, sell, minutes, poc=None, last=None):
     return {"bucket": bucket, "open": Decimal(o), "high": Decimal(h), "low": Decimal(l),
             "close": Decimal(c), "buy_volume": Decimal(buy), "sell_volume": Decimal(sell),
             "delta": Decimal(buy) - Decimal(sell), "trade_count": 3, "minutes": minutes,
-            "first_poc": None if poc is None else Decimal(poc)}
+            "first_poc": None if poc is None else Decimal(poc),
+            "last_ts": bucket + timedelta(minutes=minutes - 1) if last is None else last}
 
 
 def test_one_minute_candle_keeps_stored_poc_and_sums_volume():
     [c] = market_api.shape_candles([row(T0, "10", "12", "9", "11", "2", "3", 1, poc="10.5")], 1)
     assert c == {"t": int(T0.timestamp() * 1000), "o": "10", "h": "12", "l": "9", "c": "11",
                  "v": "5", "buy_v": "2", "sell_v": "3", "delta": "-1", "trades": 3,
-                 "poc": "10.5", "complete": True}
+                 "poc": "10.5", "minutes": 1, "complete": True}
 
 
-def test_rolled_up_candle_poc_comes_from_summed_footprint_and_flags_partial_bucket():
+def test_rolled_up_candle_poc_comes_from_summed_footprint_and_flags_open_bucket():
     profiles = market_api.group_profiles([
         {"bucket": T0, "price": Decimal("10"), "volume": Decimal("4")},
         {"bucket": T0, "price": Decimal("11"), "volume": Decimal("3")},
@@ -36,7 +37,12 @@ def test_rolled_up_candle_poc_comes_from_summed_footprint_and_flags_partial_buck
     ])
     [c] = market_api.shape_candles([row(T0, "10", "12", "9", "11", "2", "3", 4)], 5, profiles)
     assert c["poc"] == "11"
-    assert c["complete"] is False
+    assert c["complete"] is False  # last stored minute is 00:03 of a 00:00-00:05 bucket
+    # A minute without trades inside a closed bucket does not make it incomplete.
+    gap = row(T0, "1", "1", "1", "1", "1", "1", 4, last=T0 + timedelta(minutes=4))
+    later = row(T0 + timedelta(minutes=5), "1", "1", "1", "1", "1", "1", 1)
+    a, b = market_api.shape_candles([gap, later], 5)
+    assert (a["complete"], a["minutes"], b["complete"]) == (True, 4, False)
 
 
 def test_equal_volume_poc_uses_lowest_price_and_missing_footprint_gives_null():

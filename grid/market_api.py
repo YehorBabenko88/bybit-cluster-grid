@@ -46,7 +46,7 @@ SELECT bucket,
        (array_agg(close ORDER BY ts DESC))[1] AS close,
        sum(buy_volume) AS buy_volume, sum(sell_volume) AS sell_volume,
        sum(delta) AS delta, sum(trade_count) AS trade_count,
-       count(*) AS minutes,
+       count(*) AS minutes, max(ts) AS last_ts,
        (array_agg(poc_price ORDER BY ts))[1] AS first_poc
 FROM rows GROUP BY bucket ORDER BY bucket
 """
@@ -112,7 +112,10 @@ def _num(value):
 def shape_candles(rows, minutes, profiles=None):
     """Turn aggregated rows into API candles.
 
-    ``complete`` is true only when every minute of the bucket is stored.
+    ``complete`` means the bucket is closed in the stored data: a later
+    bucket exists, or the bucket's last minute is stored. Minutes without
+    trades have no 1m row, so ``minutes`` (rows stored) may be below the
+    timeframe length even for a complete candle.
     For 1m the stored POC is used; for rolled-up buckets the POC comes from
     ``profiles`` ({bucket: {price: volume}}) via Math, or is null when the
     footprint is missing.
@@ -120,7 +123,13 @@ def shape_candles(rows, minutes, profiles=None):
     from market_profile_math import volume_profile_poc
 
     out = []
-    for row in rows:
+    last_minute = timedelta(minutes=minutes - 1)
+    for index, row in enumerate(rows):
+        if index < len(rows) - 1:
+            complete = True
+        else:
+            last_ts = row["last_ts"]
+            complete = last_ts is not None and last_ts >= row["bucket"] + last_minute
         buy = row["buy_volume"]
         sell = row["sell_volume"]
         volume = None if buy is None and sell is None else (buy or Decimal(0)) + (sell or Decimal(0))
@@ -136,7 +145,8 @@ def shape_candles(rows, minutes, profiles=None):
             "v": _num(volume), "buy_v": _num(buy), "sell_v": _num(sell),
             "delta": _num(row["delta"]), "trades": row["trade_count"],
             "poc": _num(poc),
-            "complete": int(row["minutes"]) == minutes,
+            "minutes": int(row["minutes"]),
+            "complete": complete,
         })
     return out
 

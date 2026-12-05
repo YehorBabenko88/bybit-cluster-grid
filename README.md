@@ -45,7 +45,7 @@ Other modules read Grid's data only through these endpoints. Each takes the
 | Endpoint | Returns |
 |---|---|
 | `GET /market/v1/instruments` | symbols, status, tick size |
-| `GET /market/v1/candles?symbol=&timeframe=1m..1d&limit=≤1000` | OHLC, buy/sell volume, delta, trades, POC (higher timeframes rolled up from 1m; POC from the summed footprint via Math), `complete` flag |
+| `GET /market/v1/candles?symbol=&timeframe=1m..1d&limit=≤1000` | OHLC, buy/sell volume, delta, trades, POC (higher timeframes rolled up from 1m; POC from the summed footprint via Math), `minutes` stored, `complete` (bucket closed in the stored data) |
 | `GET /market/v1/footprint?symbol=&minutes=≤240` | footprint rows of the latest minutes |
 | `GET /market/v1/nodes` | fleet nodes and their last telemetry |
 | `GET /market/v1/research?symbol=&limit=≤200` | Strattester results, read-only from `GRID_STRATTESTER_RESULTS_DB` |
