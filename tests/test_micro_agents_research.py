@@ -1,5 +1,5 @@
 from grid.micro_agents import OIAgent,DeltaAgent,BookVelocityAgent,LargeOrderAgent,VolumeAgent,MicrostructureConsensus
-from grid.nonlinear_research import delay_vectors,local_analog_forecast,walk_forward_analog
+from history_nonlinear import delay_vectors,local_analog_forecast,walk_forward_analog
 
 def _warm(agent,fn):
     for i in range(40): fn(i,1.0+(i%3)*0.001)

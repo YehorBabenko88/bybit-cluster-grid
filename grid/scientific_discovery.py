@@ -2,8 +2,8 @@
 from __future__ import annotations
 from collections import defaultdict,deque
 from .scientific_geometry import ScientificGeometryEngine,polynomial_terms3
-from .stochastic_research import lag1_autocorrelation,quadratic_variation
-from .timeseries_research import volatility_regime
+from history_stochastic import lag1_autocorrelation,quadratic_variation
+from history_timeseries import volatility_regime
 
 DEFAULT_FEATURES=("return_1m","realized_volatility","range_pct","volume_ratio","delta_ratio",
                   "close_vs_poc","poc_location","book_imbalance","spread","open_interest",
