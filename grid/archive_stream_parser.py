@@ -21,7 +21,7 @@ def iter_archive_rows(path):
         with open(path,"rb") as f:yield from _iter_csv_text(f)
 
 def iter_minute_aggregates(path,symbol,tick_size):
-    minute=[];current=None;seen_ids=set();last_ts=None
+    minute=[];current=None;seen_ids={};last_ts=None
     for raw in iter_archive_rows(path):
         t=normalize_archive_trade(raw)
         if last_ts is not None and t["ts"] < last_ts:
@@ -30,11 +30,13 @@ def iter_minute_aggregates(path,symbol,tick_size):
         key=t["ts"].replace(second=0,microsecond=0)
         if current is not None and key!=current:
             for x in aggregate_minute(symbol,minute,tick_size):yield x
-            minute=[];seen_ids=set()
+            minute=[];seen_ids={}
         current=key
         trade_id=t["trade_id"]
         if trade_id in seen_ids:
+            if seen_ids[trade_id] != t:
+                raise ValueError("conflicting archive trade ID")
             continue
-        seen_ids.add(trade_id);minute.append(t)
+        seen_ids[trade_id]=t;minute.append(t)
     if minute:
         for x in aggregate_minute(symbol,minute,tick_size):yield x
