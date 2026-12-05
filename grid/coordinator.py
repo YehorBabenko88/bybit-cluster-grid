@@ -18,6 +18,7 @@ from .integrity_coordinator import handle_integrity_heartbeat
 from .repair_circuit_breaker import RepairCircuitBreaker
 from .repair_health import expired_repairs
 from .archive_discovery_service import seed_discovery
+from . import market_api
 from .pilot_state import node_accepts_live_assignments,node_live_mode
 from .live_assignment_policy import guarded_live_symbols,pilot_universe
 from .runtime_gate import ensure_runtime_gate,runtime_state,market_work_allowed
@@ -102,6 +103,9 @@ def auth(token):
         raise HTTPException(503,"CONTROL administrative authentication is not configured")
     if not constant_time_equal(token,configured):
         raise HTTPException(401,"bad grid token")
+
+# Read-only market data API consumed by Terminan/Meta/Strattester instead of SQL.
+app.include_router(market_api.build_router(lambda: db.pool, auth))
 
 
 @app.get("/health")
