@@ -1,5 +1,5 @@
-from grid.stochastic_research import poisson_event_diagnostics,markov_transition_matrix,spectral_band_power,quadratic_variation
-from grid.timeseries_research import acf,difference,rolling_volatility,distributed_lag_correlations,volatility_regime,pair_error_correction
+from history_stochastic import poisson_event_diagnostics,markov_transition_matrix,spectral_band_power,quadratic_variation
+from history_timeseries import acf,difference,rolling_volatility,distributed_lag_correlations,volatility_regime,pair_error_correction
 
 def test_poisson_diagnostics_regular_arrivals():
     d=poisson_event_diagnostics([i*1000 for i in range(100)])

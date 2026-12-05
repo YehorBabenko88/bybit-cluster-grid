@@ -8,3 +8,4 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 httpx>=0.27
 python-dotenv>=1.0
+unified-math-kernels @ https://github.com/YehorBabenko88/math/archive/6df6d26e8967929eb06ebc208da289f66cf94ab9.zip
