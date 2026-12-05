@@ -26,3 +26,13 @@ Never commit .env, Telegram tokens or generated DB/grid passwords. Bootstrap gen
 ## Data model
 `candles_1m`: OHLC, aggressive buy/sell volume, delta, trade count, POC.
 `footprint_1m`: one row per symbol/minute/price tick with buy/sell volume, delta and counts.
+
+## Strattester (absorbed)
+The strategy-testing service formerly in `YehorBabenko88/strattester` now lives
+in [`strattester/`](strattester/) with its full Git history: backtest engine,
+research, strategies, service runtime and Windows ops scripts. It still installs
+as the `strattester` package (`pip install -e ./strattester`) and has its own
+workflow `.github/workflows/strattester.yml`. Root `pytest` runs Grid tests only.
+Strattester has its own Bybit market-data client (`strattester/strattester/marketdata`),
+which duplicates Grid's collector. Moving it onto Grid's canonical data is the
+next consolidation step.
