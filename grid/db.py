@@ -2,6 +2,18 @@ import asyncpg, json, logging
 from .config import settings
 log=logging.getLogger("db")
 
+def validate_event_milliseconds(value):
+    """Keep the legacy integer-ms forms without truncating fractional input."""
+    if type(value) not in (int,float,str) or (type(value) is float and not value.is_integer()):
+        raise ValueError("invalid micro-event timestamp")
+    try:
+        milliseconds=int(value)
+    except (ValueError,TypeError,OverflowError):
+        raise ValueError("invalid micro-event timestamp") from None
+    if not 0<=milliseconds<=253402300799999:
+        raise ValueError("invalid micro-event timestamp")
+    return milliseconds
+
 class Database:
     def __init__(self): self.pool=None
     async def connect(self):
@@ -61,6 +73,7 @@ class Database:
             );
             """)
     async def insert_event(self,symbol,event_ts,event_type,payload):
+        event_ts=validate_event_milliseconds(event_ts)
         async with self.pool.acquire() as c:
             await c.execute("""INSERT INTO market_events(symbol,event_ts,event_type,payload)
             VALUES($1,to_timestamp($2/1000.0),$3,$4::jsonb)

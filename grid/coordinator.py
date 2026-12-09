@@ -7,6 +7,7 @@ from .config import settings
 from .bybit import linear_symbols
 from .resources import capacity_score,node_accepts_work
 from .service import prepare_database,bootstrap_logging
+from .db import validate_event_milliseconds
 from .instrument_lifecycle import ensure_instrument_schema,reconcile_instruments,purge_retired
 from .strategy_jobs import ensure_strategy_schema,submit_job
 from .strategy_plugins import ensure_plugin_schema,register_plugin,list_plugins
@@ -664,19 +665,15 @@ async def ingest_event(payload:dict,x_grid_token:str=Header(default=""),x_node_c
         raise HTTPException(400,"invalid micro-event payload")
     # Reject malformed timestamps at the HTTP boundary instead of returning a
     # retryable 500 that can permanently stall the ordered worker WAL.
-    if isinstance(event_ts,bool):
-        raise HTTPException(400,"invalid micro-event timestamp")
     try:
-        event_ts=int(event_ts)
-    except (ValueError,TypeError,OverflowError):
-        raise HTTPException(400,"invalid micro-event timestamp")
-    if event_ts<0 or event_ts>253402300799999:
-        raise HTTPException(400,"invalid micro-event timestamp")
+        event_ts=validate_event_milliseconds(event_ts)
+    except ValueError as exc:
+        raise HTTPException(400,"invalid micro-event timestamp") from exc
     if control_disk_state()["state"]!="NORMAL":
         # Micro events are shed already at SOFT pressure because they are the
         # highest-rate, least essential live stream.
         raise HTTPException(507,"CONTROL disk pressure")
-    await db.insert_event(symbol,int(event_ts),event_type,event_payload)
+    await db.insert_event(symbol,event_ts,event_type,event_payload)
     return {"ok":True}
 
 
