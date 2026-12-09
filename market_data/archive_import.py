@@ -5,6 +5,7 @@ No second database Store or caller-provided historical completeness authority.
 import csv,gzip,hashlib,json,os,re,tempfile,time,uuid
 from contextlib import contextmanager
 from datetime import datetime,timezone
+from decimal import Decimal
 from pathlib import Path
 from market_math import decimal_epoch_units
 from .archive_file_lock import guard_archive_destination
@@ -45,6 +46,8 @@ def parse_archive_events(snapshot,symbol):
         for row in reader:
             if 'symbol' in row and row['symbol']!=symbol:raise ValueError('archive symbol mismatch')
             microseconds=decimal_epoch_units(row['timestamp'],6)
+            if Decimal(row['timestamp'])!=Decimal(f'{microseconds}E-6'):
+                raise ValueError('ARCHIVE_TIMESTAMP_NOT_EXACT_US')
             yield execution_record(Trade(symbol,microseconds//1000,row['price'],row['size'],row['side'],row['trdMatchID'],ts_us=microseconds))
 
 def import_identity(sha,symbol):
