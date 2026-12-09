@@ -66,5 +66,5 @@ class Database:
         event_ts=validate_event_milliseconds(event_ts)
         async with self.pool.acquire() as c:
             await c.execute("""INSERT INTO market_events(symbol,event_ts,event_type,payload)
-            VALUES($1,to_timestamp($2/1000.0),$3,$4::jsonb)
+            VALUES($1,to_timestamp($2::bigint/1000)+($2::bigint%1000)*interval '1 millisecond',$3,$4::jsonb)
             ON CONFLICT DO NOTHING""",symbol,event_ts,event_type,json.dumps(payload))
