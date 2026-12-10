@@ -1,13 +1,13 @@
 [build-system]
-requires = ["setuptools>=75,<83", "wheel"]
+requires = ["setuptools==82.0.1", "wheel==0.46.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "market-data"
 version = "0.1.0"
 description = "Canonical bounded public market acquisition and read-only historical data service"
-requires-python = ">=3.11"
-dependencies = ["aiohttp>=3.10,<4", "psycopg[binary]>=3.2,<4", "websockets>=15,<16"]
+requires-python = ">=3.13,<3.14"
+dependencies = ["aiohttp>=3.10,<4", "psycopg[binary]>=3.2,<4", "websockets>=15,<16", "math-sdk==0.1.1.dev41"]
 
 [project.optional-dependencies]
 ingestion = ["asyncpg>=0.29,<1"]
