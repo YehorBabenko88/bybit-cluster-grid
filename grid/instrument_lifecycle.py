@@ -20,11 +20,30 @@ async def ensure_instrument_schema(pool):
         ALTER TABLE instruments ADD COLUMN IF NOT EXISTS missing_confirmations integer NOT NULL DEFAULT 0;
         """)
 
-async def reconcile_instruments(pool,current,*,retire_confirmations=3):
+class UniverseSnapshotError(RuntimeError):
+    """Discovery snapshot is too small to be trusted for delisting decisions."""
+
+
+def check_universe_snapshot(active_count,snapshot_count,*,minimum_snapshot_ratio=0.5):
+    """Refuse an empty or suspiciously shrunk exchange universe (no mass delist).
+
+    Ported from donor strattester marketdata/universe_sync.UniverseSynchronizer.
+    """
+    active_count=int(active_count);snapshot_count=int(snapshot_count)
+    if active_count<=0:return
+    if snapshot_count<=0:
+        raise UniverseSnapshotError("exchange returned an empty instrument universe; refusing mass delist")
+    if snapshot_count/active_count<float(minimum_snapshot_ratio):
+        raise UniverseSnapshotError(
+            f"exchange instrument universe shrank suspiciously: {active_count} -> {snapshot_count}; refusing mass delist")
+
+
+async def reconcile_instruments(pool,current,*,retire_confirmations=3,minimum_snapshot_ratio=0.5):
     """Reconcile a successful complete discovery snapshot.
 
     Missing once is not delisting. A symbol is retired only after repeated
-    successful snapshots omit it; historical data is retained.
+    successful snapshots omit it; historical data is retained. An empty or
+    suspiciously shrunk snapshot is refused before any write.
     """
     current_map={}
     for x in current:
@@ -35,6 +54,8 @@ async def reconcile_instruments(pool,current,*,retire_confirmations=3):
     async with pool.acquire() as c:
         rows=await c.fetch("SELECT symbol,status FROM instruments")
         known={r["symbol"]:r["status"] for r in rows}
+        check_universe_snapshot(sum(1 for status in known.values() if status=="Trading"),len(current_map),
+                                minimum_snapshot_ratio=minimum_snapshot_ratio)
         added=[]
         for sym,x in current_map.items():
             if sym not in known: added.append(sym)
