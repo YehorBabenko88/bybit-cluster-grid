@@ -14,6 +14,8 @@ from .ml_process_supervisor import terminate_process_tree
 
 SCHEMA='grid.data-first.process.v1'
 MAX_FRAME=1048576
+# Grid-owned child entry; the donor strattester worker is retired (see grid/data_first_worker.py).
+WORKER_RELATIVE='grid/data_first_worker.py'
 CODES=frozenset(('PROCESS_ADMISSION_REQUIRED','PROCESS_PLATFORM_UNQUALIFIED','PROCESS_ADMISSION_REVOKED','PROCESS_SOURCE_REJECTED','PROCESS_PROTOCOL_REJECTED','PROCESS_LEASE_FENCED','PROCESS_LEASE_UNAVAILABLE','PROCESS_TIMEOUT','PROCESS_MEMORY','PROCESS_CHILD_FAILED','PROCESS_PIPE_EOF','PROCESS_OUTPUT_REJECTED','PROCESS_CLEANUP_UNAVAILABLE','PROCESS_PROVISIONING_NOT_IMPLEMENTED'))
 
 class ProcessBlocked(RuntimeError):
@@ -95,7 +97,7 @@ class DataFirstProcess:
    need(type(spec['module_version']) is str and re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,40})?',spec['module_version']) and type(spec['release_id']) is str and re.fullmatch('[A-Za-z0-9_.:-]{1,128}',spec['release_id']),'PROCESS_ADMISSION_REQUIRED')
    _pinned(spec['python'],spec['python_sha256'],64*1024*1024);_pinned(spec['bootstrap'],spec['bootstrap_sha256'],1048576)
    source=_local(spec['source_root']);workspace=_local(spec['workspace_root']);need(source.is_dir() and workspace.is_dir() and source!=workspace and source not in workspace.parents and workspace not in source.parents,'PROCESS_SOURCE_REJECTED')
-   _pinned(str(source/'strattester/engine/grid_data_first_worker.py'),spec['worker_sha256'],1048576)
+   _pinned(str(source/WORKER_RELATIVE),spec['worker_sha256'],1048576)
    need(type(spec['dependency_roots']) is list and len(spec['dependency_roots'])<=32 and len(set(spec['dependency_roots']))==len(spec['dependency_roots']),'PROCESS_SOURCE_REJECTED')
    for value in spec['dependency_roots']:need(_local(value).is_dir(),'PROCESS_SOURCE_REJECTED')
    if spec['system_root'] is not None:need(_local(spec['system_root']).is_dir(),'PROCESS_SOURCE_REJECTED')
@@ -128,7 +130,7 @@ class DataFirstProcess:
      raise ProcessBlocked('PROCESS_CLEANUP_UNAVAILABLE') from None
     owned_job=None
   try:
-   env={'TEMP':str(workspace),'TMP':str(workspace),'UNIFIED_MODULE_ID':'strattester','UNIFIED_MODULE_VERSION':spec['module_version'],'UNIFIED_RELEASE_ID':spec['release_id'],'UNIFIED_INSTANCE_TOKEN':secrets.token_hex(32),'UNIFIED_PRIVATE_CACHE_ROOT':str(workspace/'cache'),'UNIFIED_ORDER_MODE':'PAPER_ONLY','UNIFIED_DEPLOYMENT_MODE':'LAB_SIMULATION'}
+   env={'TEMP':str(workspace),'TMP':str(workspace),'UNIFIED_MODULE_ID':'market_data','UNIFIED_MODULE_VERSION':spec['module_version'],'UNIFIED_RELEASE_ID':spec['release_id'],'UNIFIED_INSTANCE_TOKEN':secrets.token_hex(32),'UNIFIED_PRIVATE_CACHE_ROOT':str(workspace/'cache'),'UNIFIED_ORDER_MODE':'PAPER_ONLY','UNIFIED_DEPLOYMENT_MODE':'LAB_SIMULATION'}
    if spec['system_root'] is not None:env.update(SystemRoot=spec['system_root'],WINDIR=spec['system_root'])
    # Central raw entry re-reads protected kernel grant before app imports.
    argv=[spec['python'],'-I','-S','-B',spec['bootstrap'],'--data-first']

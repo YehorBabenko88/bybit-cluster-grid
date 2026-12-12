@@ -47,9 +47,13 @@ def install_release(package_path,version,install_root):
         raise
     return target
 
+# Four receiving modules after donor (strattester/meta_analyse) dissolution. Historical
+# six-module releases still contain these four and therefore remain rollback-recognisable.
+RECEIVING_MODULES=("unified-system","grid","math","terminan")
+
 def _release_runnable(target):
     target=pathlib.Path(target)
-    return ((target/"unified-release.json").is_file() and all((target/"modules"/name).is_dir() for name in ("unified-system","grid","strattester","math","meta_analyse","terminan")) or
+    return ((target/"unified-release.json").is_file() and all((target/"modules"/name).is_dir() for name in RECEIVING_MODULES) or
             (target/"run_worker.py").exists() or
             (target/"run_coordinator.py").exists() or
             (target/"grid"/"coordinator.py").exists())

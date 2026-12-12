@@ -5,7 +5,7 @@ Test doubles establish software behavior, not kernel/service qualification.
 """
 import copy,ctypes
 from pathlib import Path
-from .data_first_process import ProcessBlocked,_local,_pinned,need
+from .data_first_process import ProcessBlocked,WORKER_RELATIVE,_local,_pinned,need
 
 def capability(value,manifest):
  # Imported only after the central callback has admitted capsule/ACL/source.
@@ -53,15 +53,15 @@ class ProtectedDataFirstAdmission:
    path=Path(path);relative=path.relative_to(root).as_posix() if root in path.parents else None
    digest=manifest['files'][relative]['sha256'] if relative in manifest['files'] else program.get('external_file_pins',{}).get(str(path))
    _pinned(str(path),digest,64*1024*1024);return digest
-  source=root/manifest['sources']['strattester']['root'];entry=root/manifest['sources']['unified-system']['root']/'unified_system/service_entry.py'
-  python_pin=pin(python);entry_pin=pin(entry);worker_pin=pin(source/'strattester/engine/grid_data_first_worker.py')
+  source=root/manifest['sources']['market_data']['root'];entry=root/manifest['sources']['unified-system']['root']/'unified_system/service_entry.py'
+  python_pin=pin(python);entry_pin=pin(entry);worker_pin=pin(source/WORKER_RELATIVE)
   deps=_local(str(root/'dependencies/site-packages'));need(deps.is_dir(),'PROCESS_SOURCE_REJECTED')
   self.require_current()
   from unified_system.data_first_workspace import admit_data_first_workspace
   workspace=admit_data_first_workspace(self.grant,manifest)
   need(workspace.require_current() is True,'PROCESS_ADMISSION_REVOKED')
   self._workspace=workspace;self.require_current()
-  return dict(python=python,python_sha256=python_pin,bootstrap=str(entry),bootstrap_sha256=entry_pin,source_root=str(source),source_commit=cap['source_commit'],worker_sha256=worker_pin,dependency_roots=[str(deps)],workspace_root=str(workspace.root),system_root=windows_root(),module_version=manifest['sources']['strattester']['version'],release_id=config['release_id'],network_scope='PUBLIC_GET_ONLY_RESEARCH',timeout_seconds=cap['limits']['timeout_seconds'],ram_limit_mb=cap['limits']['ram_limit_mb'])
+  return dict(python=python,python_sha256=python_pin,bootstrap=str(entry),bootstrap_sha256=entry_pin,source_root=str(source),source_commit=cap['source_commit'],worker_sha256=worker_pin,dependency_roots=[str(deps)],workspace_root=str(workspace.root),system_root=windows_root(),module_version=manifest['sources']['market_data']['version'],release_id=config['release_id'],network_scope='PUBLIC_GET_ONLY_RESEARCH',timeout_seconds=cap['limits']['timeout_seconds'],ram_limit_mb=cap['limits']['ram_limit_mb'])
  def runtime_capability(self):
   self.require_current();cap=self._cap;return {'protocol':'grid.stratt-data-first.v1','source_commit':cap['source_commit']}
 
