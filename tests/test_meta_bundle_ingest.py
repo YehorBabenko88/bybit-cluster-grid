@@ -32,7 +32,7 @@ ROWS = {
          "102.10", "0.001", "Buy"],
         ["BTCUSDT", "e-2", "2026-01-02T03:04:06.000001+00:00", None, "102.11", "0.5", "Sell"],
     ],
-    "data_gaps": [[1, "BTCUSDT", TS, "ws reconnect", False], [2, "ETHUSDT", TS2, "gap é", True]],
+    "data_gaps": [[1, "BTCUSDT", TS, "ws reconnect", False], [2, "ETHUSDT", TS2, "gap Г©", True]],
     "orderbook_observations": [
         ["BTCUSDT", TS, 10, 1, TS2, [["102.1", "3"], ["102.0", "1.5"]], [["102.2", "4"]]],
         ["BTCUSDT", TS, 10, 2, TS2, [], {"note": 1.5, "a": None}],
@@ -101,7 +101,24 @@ def _counts(db):
         connection.close()
 
 
+def _require_receipt_hardlink(tmp_path):
+    source, target = tmp_path / 'hardlink-probe-source', tmp_path / 'hardlink-probe-target'
+    source.write_bytes(b'capability probe')
+    try:
+        try:
+            os.link(source, target)
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) == 5:
+                pytest.skip('Windows hardlink fixture unavailable: direct os.link probe WinError 5')
+            raise
+    finally:
+        if target.exists():
+            target.unlink()
+        source.unlink()
+
+
 def test_happy_path_ingest_receipt_matches_manifest(tmp_path):
+    _require_receipt_hardlink(tmp_path)
     bundle = write_bundle(tmp_path / "b")
     manifest, manifest_sha = mbi.verify_bundle(bundle)
     assert manifest_sha == sha256((bundle / "manifest.json").read_bytes()).hexdigest()
@@ -153,6 +170,7 @@ def test_happy_path_ingest_receipt_matches_manifest(tmp_path):
 
 
 def test_cli_verify_and_ingest(tmp_path, capsys):
+    _require_receipt_hardlink(tmp_path)
     bundle = write_bundle(tmp_path / "b")
     assert mbi.main(["verify", str(bundle)]) == 0
     verified = json.loads(capsys.readouterr().out)
@@ -168,6 +186,7 @@ def test_cli_verify_and_ingest(tmp_path, capsys):
 
 
 def test_idempotent_ingest(tmp_path):
+    _require_receipt_hardlink(tmp_path)
     bundle = write_bundle(tmp_path / "b")
     db, receipt_path = tmp_path / "grid.sqlite", tmp_path / "receipt.json"
     first, _ = mbi.ingest_bundle(bundle, db, receipt_path)
@@ -283,7 +302,12 @@ def test_each_tamper_fails_closed_before_any_write(tmp_path, code):
 
 def test_symlink_in_bundle_is_refused(tmp_path):
     bundle = write_bundle(tmp_path / "b")
-    os.symlink(bundle / "manifest.json", bundle / "tables" / "link.json")
+    try:
+        os.symlink(bundle / "manifest.json", bundle / "tables" / "link.json")
+    except OSError as exc:
+        if getattr(exc, 'winerror', None) == 1314:
+            pytest.skip('Windows symlink fixture unavailable: WinError 1314')
+        raise
     assert _code(mbi.verify_bundle, bundle) == "UNEXPECTED_BUNDLE_FILE:tables/link.json"
 
 
@@ -369,3 +393,12 @@ def test_candles_read_model_opens_with_grid_historical_reader(tmp_path):
     assert [(c.open_time, c.open, c.volume, c.complete) for c in candles] == [
         (1767323040000, 102.0, 7.125, True)]
     assert coverage.count == 1
+
+
+def test_review_manifest_bool_and_integer_are_distinct(tmp_path):
+    root = write_bundle(tmp_path / 'bundle')
+    manifest = _load_manifest(root)
+    manifest['execution_authority'] = 0
+    _write_manifest(root, manifest)
+    with pytest.raises(mbi.MetaBundleError):
+        mbi.verify_bundle(root)
