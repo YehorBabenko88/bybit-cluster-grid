@@ -411,7 +411,7 @@ def verify_bundle(root):
         if digest != entry.get("sha256"):
             raise MetaBundleError("ROW_DIGEST_MISMATCH:" + name)
         rebuilt.append(_entry(name, True, count, digest, file_sha, size))
-    if manifest != _manifest(manifest["source_label"], rebuilt):
+    if _canonical_json(manifest) != _canonical_json(_manifest(manifest["source_label"], rebuilt)):
         raise MetaBundleError("MANIFEST_MAPPING_MISMATCH")
     return manifest, manifest_sha
 
@@ -604,7 +604,7 @@ def _ingest_table(connection, root, entry):
 
 
 def _outside(path, root, code):
-    resolved = Path(os.path.abspath(path))
+    resolved = Path(path).resolve(strict=False)
     if resolved == root or root in resolved.parents:
         raise MetaBundleError(code)
     return resolved
