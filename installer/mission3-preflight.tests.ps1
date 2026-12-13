@@ -81,7 +81,7 @@ try {
   Reject {& (Join-Path $PSScriptRoot 'mission3-install.ps1') @common}
  }
  Sign-Manifest $valid
- $artifact=Join-Path $package 'modules\meta_analyse.zip'
+ $artifact=Join-Path $package 'modules\market_data.zip'
  [byte[]]$artifactOriginal=[IO.File]::ReadAllBytes($artifact)
  [IO.File]::WriteAllBytes($artifact,[byte[]]@(1,2,3))
  Reject {& (Join-Path $PSScriptRoot 'mission3-install.ps1') @common}

@@ -8,9 +8,10 @@ URL=os.environ.get('MISSION3_TEST_DATABASE_URL')
 
 
 def manifest(version='r1',sequence=1):
-    names=('unified-system','grid','strattester','math','meta_analyse','terminan')
+    # Four receiving modules (unified-system MODULE_IDS) after donor retirement.
+    names=('unified_system','market_data','math','terminan')
     modules={n:dict(version=str(sequence)+'.0.0',commit='a'*40,tree='b'*40,api_major=1,dependencies={},artifact=dict(path='modules/'+n+'.zip',sha256='c'*64,bytes=1),provenance=dict(repository='owner/'+n,run_id='123',attempt=1,workflow_sha='a'*40)) for n in names}
-    return canonical(dict(schema='unified.release.v3',release_id=version,sequence=sequence,publisher_sha256='d'*64,modules=modules,execution_authority=False,trading_authorized=False))
+    return canonical(dict(schema='unified.release.v4',release_id=version,sequence=sequence,publisher_sha256='d'*64,modules=modules,execution_authority=False,trading_authorized=False))
 
 
 @unittest.skipUnless(URL,'explicit disposable Mission3 PostgreSQL URL required')
