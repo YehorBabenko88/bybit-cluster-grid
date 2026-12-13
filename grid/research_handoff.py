@@ -3,6 +3,10 @@ import re
 import uuid
 from .provenance import digest
 
+# Research results are produced by the compute owner Math after donor dissolution.
+# 'strattester' stays accepted read-only so historical handoffs can still be validated.
+RESEARCH_PRODUCERS = frozenset({"math", "strattester"})
+
 def accept_handoff(record, trusted_sources):
     denied = {"status":"UNAVAILABLE", "reason":"RESEARCH_HANDOFF_INVALID", "execution_authority":False}
     if not isinstance(record, dict):
@@ -12,7 +16,7 @@ def accept_handoff(record, trusted_sources):
         if type(version["major"]) is not int or version["major"] != 1 or type(version["minor"]) is not int or version["minor"] != 1:
             return denied
         uuid.UUID(record["run_id"])
-        if record["producer"] != "strattester" or record["mode"] != "HISTORICAL" or record["execution_authority"] is not False:
+        if type(record["producer"]) is not str or record["producer"] not in RESEARCH_PRODUCERS or record["mode"] != "HISTORICAL" or record["execution_authority"] is not False:
             return denied
         identity, revision = record["producer_identity"], record["source_revision"]
         if (identity, revision, record.get("run_id"), record.get("completion_receipt")) not in trusted_sources:

@@ -834,15 +834,16 @@ async def scientific_history_import(payload:dict,x_grid_token:str=Header(default
         except ValueError as e:raise HTTPException(400,str(e))
     try:result=await import_historical_science(db.pool,payload)
     except ValueError as e:raise HTTPException(400,str(e))
-    # Verified Strattester handoff is proof that the historical prerequisites
-    # were completed outside Grid. Advance the local lifecycle monotonically.
+    # A verified historical-science handoff (Math, or legacy Strattester bundles) is
+    # proof that the historical prerequisites were completed outside Grid.
+    # Advance the local lifecycle monotonically and record the bundle's own source.
     current=(await get_phase(db.pool))["phase"]
     for target in ("MARKET_HISTORY_SYNC","HISTORICAL_STRATEGY_RESEARCH",
                    "HISTORICAL_SCIENCE_BOOTSTRAP","GRID_IMPORT"):
         if current==target:continue
         if PHASES.index(current)<PHASES.index(target):
             await advance_phase(db.pool,target,{"historical_science_bundle":result["bundle_id"],
-                                                "handoff_source":"strattester"})
+                                                "handoff_source":str(payload.get("source") or "strattester")})
             current=target
     return result
 
