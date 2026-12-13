@@ -32,7 +32,7 @@ ROWS = {
          "102.10", "0.001", "Buy"],
         ["BTCUSDT", "e-2", "2026-01-02T03:04:06.000001+00:00", None, "102.11", "0.5", "Sell"],
     ],
-    "data_gaps": [[1, "BTCUSDT", TS, "ws reconnect", False], [2, "ETHUSDT", TS2, "gap Г©", True]],
+    "data_gaps": [[1, "BTCUSDT", TS, "ws reconnect", False], [2, "ETHUSDT", TS2, "gap é", True]],
     "orderbook_observations": [
         ["BTCUSDT", TS, 10, 1, TS2, [["102.1", "3"], ["102.0", "1.5"]], [["102.2", "4"]]],
         ["BTCUSDT", TS, 10, 2, TS2, [], {"note": 1.5, "a": None}],
