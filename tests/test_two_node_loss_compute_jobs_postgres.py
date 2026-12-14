@@ -389,3 +389,42 @@ def test_artifact_from_an_earlier_lease_cannot_be_finalized_by_the_new_holder(tm
             assert await cj.finalize_math_job(g.pool, g.store, job_id, "pc-b", b["lease_generation"],
                                               mine["artifact_id"]) is None
     _run(scenario())
+
+
+def test_history_change_cannot_refuse_job_after_lease_expires_between_pin_and_refusal(tmp_path, monkeypatch):
+    """Force the race with real database time, without sleeps or a second runner."""
+    async def scenario():
+        import grid.compute_jobs as cj
+        from grid.ml_worker_protocol import accept_assigned_job
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0), "pc-b": dict(NODE, cpu_pct=30.0)}
+            job_id = await _submit(g)
+            await g.control_tick()
+            await _lease_and_fetch_then_expire(g, "pc-a")
+            await g.pool.execute("UPDATE ohlcv_1m SET close=close+1 WHERE symbol='BTCUSDT' "
+                                 "AND ts=(SELECT min(ts) FROM ohlcv_1m WHERE symbol='BTCUSDT')")
+            assert [d["node_id"] for d in await g.dispatch_until_assigned()] == ["pc-b"]
+            job = await accept_assigned_job(g.pool, "pc-b", lease_seconds=60, job_types=COMPUTE_JOB_TYPES)
+            assert job is not None
+            original_pin = cj._pin_history
+            async def pin_then_expire(*args, **kwargs):
+                pinned = await original_pin(*args, **kwargs)
+                assert pinned is not None
+                await g.pool.execute("UPDATE ml_jobs SET lease_until=clock_timestamp()-interval '1 second' "
+                                     "WHERE id=$1", job["id"])
+                return pinned
+            before_row = await g.job_row(job_id)
+            before = await g.pool.fetchval("SELECT count(*) FROM ml_resource_reservations WHERE job_id=$1",
+                                           job["id"])
+            assert before > 0
+            monkeypatch.setattr(cj, "_pin_history", pin_then_expire)
+            async with g.http() as http:
+                response = await http.get(f"/ml/jobs/{job_id}/math/history/BTCUSDT",
+                                          params={"node_id": "pc-b", "lease_generation": job["lease_generation"]})
+            assert response.status_code == 409, response.text
+            row = await g.job_row(job_id)
+            assert row["status"] == "running"
+            assert row["error"] == before_row["error"]
+            assert await g.pool.fetchval("SELECT count(*) FROM ml_resource_reservations WHERE job_id=$1",
+                                         job["id"]) == before
+    _run(scenario())
