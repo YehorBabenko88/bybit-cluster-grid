@@ -344,3 +344,49 @@ def test_history_is_checked_before_math_runs(tmp_path):
 
     with pytest.raises(RuntimeError, match="lease lost"):
         _run(tmp_path, _job(), fetch=lost)
+
+
+class _InertThread:
+    started = 0
+
+    def __init__(self, *a, **k):
+        pass
+
+    def start(self):
+        _InertThread.started += 1
+
+
+class _FailingThread(_InertThread):
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+
+@pytest.mark.parametrize("running,thread", [(False, _InertThread), (True, _InertThread),
+                                            (False, _FailingThread)],
+                         ids=["expired_refresh_pending", "expired_already_refreshing",
+                              "expired_thread_start_error"])
+def test_expired_readiness_is_fail_closed(monkeypatch, running, thread):
+    clock = [1000.0]
+    monkeypatch.setattr(cj.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cj.threading, "Thread", thread)
+    monkeypatch.setattr(cj.settings, "math_python", "/opt/math/python")
+    monkeypatch.setitem(cj._PROBE, "at", 1000.0)
+    monkeypatch.setitem(cj._PROBE, "ready", True)
+    monkeypatch.setitem(cj._PROBE, "running", running)
+    monkeypatch.setitem(cj._PROBE, "python", "/opt/math/python")
+    assert cj.math_runtime_status()["ready"] is True              # fresh
+    clock[0] += cj.PROBE_TTL_SECONDS + 1                          # refresh due, inside grace
+    assert cj.math_runtime_status()["ready"] is True
+    clock[0] += cj.PROBE_GRACE_SECONDS                            # past TTL + grace
+    status = cj.math_runtime_status()
+    assert status["ready"] is False
+    assert not cj.node_has_math_runtime({"math_runtime": status})
+
+
+def test_finalizer_requires_pinned_history_manifest():
+    good = {"BTCUSDT": "a" * 64}
+    assert cj.history_manifest({"payload": {"request": {}, "history_manifest": good}}) == good
+    assert cj.history_manifest({"payload": {"request": {}}}) == {}
+    for bad in ({"BTCUSDT": "zz"}, ["x"], {"BTCUSDT": None}):
+        with pytest.raises(cj.ComputeJobError):
+            cj.history_manifest({"payload": {"request": {}, "history_manifest": bad}})
