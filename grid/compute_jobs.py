@@ -444,7 +444,8 @@ async def register_result_artifact(pool, job_id, node_id, generation, saved):
               (id,artifact_type,owner_job,storage_uri,bytes,status,reusable,expires_at,metadata)
               VALUES($1,$2,$3,$4,$5,'ACTIVE',false,now()+interval '1 hour',$6::jsonb)""",
                             saved["id"], UPLOAD_ARTIFACT_TYPE, jid, saved["storage_uri"],
-                            saved["bytes"], json.dumps({"sha256": saved["sha256"]}))
+                            saved["bytes"], json.dumps({"sha256": saved["sha256"], "node_id": str(node_id),
+                                                        "lease_generation": int(generation)}))
     return {"artifact_id": str(saved["id"]), "sha256": saved["sha256"]}
 
 
@@ -510,13 +511,20 @@ async def finalize_math_job(pool, store, job_id, node_id, generation, artifact_i
             if not job:
                 return None
             art = await c.fetchrow("""SELECT storage_uri,metadata FROM ml_artifacts WHERE id=$1
-              AND owner_job=$2 AND status='ACTIVE' FOR UPDATE""", aid, jid)
+              AND owner_job=$2 AND status='ACTIVE' AND artifact_type=$3 FOR UPDATE""", aid, jid,
+                                   UPLOAD_ARTIFACT_TYPE)
             if not art:
+                return None
+            # Provenance: only an upload made under THIS lease (node + generation)
+            # can finalize it. An artifact from an earlier holder or generation,
+            # or one already finalized, is stale even with current credentials.
+            meta = payload_dict(art["metadata"])
+            if meta.get("node_id") != str(node_id) or meta.get("lease_generation") != int(generation):
                 return None
             request = job_request(job)
             data = store.path_for_uri(art["storage_uri"]).read_bytes()
             sha = sha256_hex(data)
-            if sha != payload_dict(art["metadata"]).get("sha256"):
+            if sha != meta.get("sha256"):
                 raise ComputeJobError("RESULT_INTEGRITY", "artifact sha256 mismatch")
             manifest = history_manifest(job)
             result = validate_result(data, request, manifest)

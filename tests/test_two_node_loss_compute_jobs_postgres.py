@@ -349,3 +349,43 @@ def test_generic_worker_claim_paths_lease_math_jobs(tmp_path):
             assert leased is not None and leased["id"] == job_id
             assert leased["job_type"] == "math.backtest.v1"
     _run(scenario())
+
+
+def test_artifact_from_an_earlier_lease_cannot_be_finalized_by_the_new_holder(tmp_path):
+    """Cross-generation replay (Math B #7707777937 / UNI B #7707786061)."""
+    async def scenario():
+        import hashlib
+        import grid.compute_jobs as cj
+        from grid.compute_history import canonical_json
+        from grid.ml_worker_protocol import accept_assigned_job
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0), "pc-b": dict(NODE, cpu_pct=30.0)}
+            job_id = await _submit(g)
+            await g.control_tick()
+            a = await accept_assigned_job(g.pool, "pc-a", lease_seconds=60, job_types=COMPUTE_JOB_TYPES)
+            _, sha = await cj.history_for_lease(g.pool, job_id, "pc-a", a["lease_generation"], "BTCUSDT")
+            request = cj.job_request(a)
+            valid = {"schema": "math.backtest.result.v1", "job_id": job_id, "status": "COMPLETED",
+                     "error": None, "request_sha256": hashlib.sha256(canonical_json(request)).hexdigest(),
+                     "history_sha256": {"BTCUSDT": sha}, "metrics": {}, "trades": 0,
+                     "math_version": "x", "execution_authority": False, "trading_authorized": False}
+            old = await cj.register_result_artifact(g.pool, job_id, "pc-a", a["lease_generation"],
+                                                    g.store.put_bytes(canonical_json(valid)))
+            # pc-a is lost before finalizing; pc-b takes the job over
+            g.alive.pop("pc-a")
+            await g.pool.execute("UPDATE ml_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
+                                 a["id"])
+            assert [d["node_id"] for d in await g.dispatch_until_assigned()] == ["pc-b"]
+            b = await accept_assigned_job(g.pool, "pc-b", lease_seconds=60, job_types=COMPUTE_JOB_TYPES)
+            assert await cj.finalize_math_job(g.pool, g.store, job_id, "pc-b", b["lease_generation"],
+                                              old["artifact_id"]) is None
+            assert (await g.job_row(job_id))["status"] == "running"
+            # positive control: the current holder's own upload finalizes, and only once
+            mine = await cj.register_result_artifact(g.pool, job_id, "pc-b", b["lease_generation"],
+                                                     g.store.put_bytes(canonical_json(valid)))
+            final = await cj.finalize_math_job(g.pool, g.store, job_id, "pc-b", b["lease_generation"],
+                                               mine["artifact_id"])
+            assert final["status"] == "done"
+            assert await cj.finalize_math_job(g.pool, g.store, job_id, "pc-b", b["lease_generation"],
+                                              mine["artifact_id"]) is None
+    _run(scenario())
