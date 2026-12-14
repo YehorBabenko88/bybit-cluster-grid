@@ -3,6 +3,7 @@ import psutil
 from .config import settings
 from .disk_guard import DiskWatermarks,disk_state
 from .resource_trend import ResourceTrend
+from .compute_jobs import math_runtime_status
 
 def _node_id():
     explicit=os.getenv("NODE_ID","").strip()
@@ -162,6 +163,8 @@ def snapshot():
         "uptime_s":int(time.time()-STARTED_AT),
         "agent_version":agent_version(),
         "ml_runtime_ready":ml_runtime_ready(),
+        # Capability for math.backtest.v1 jobs: {"ready","entry","job_types"}.
+        "math_runtime":math_runtime_status(),
         **local_storage_usage(),
     }
 

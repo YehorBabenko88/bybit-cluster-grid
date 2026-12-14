@@ -3,12 +3,14 @@ import asyncio
 from .ml_resource_scheduler import Workload,choose_node
 from .ml_reservations import reserved_by_node
 from .data_first_jobs import KIND as DATA_FIRST_KIND, capable, validate_request
+from .compute_jobs import COMPUTE_JOB_TYPES,WORKLOAD as COMPUTE_WORKLOAD,node_has_math_runtime
 
 WORKLOAD_DEFAULTS={
  "dataset":{"cpu":1.0,"ram_gb":4,"scratch_gb":10},
  "train":{"cpu":4.0,"ram_gb":8,"scratch_gb":10},
  "backtest":{"cpu":3.0,"ram_gb":4,"scratch_gb":5},
  "evaluate":{"cpu":2.0,"ram_gb":3,"scratch_gb":3},
+ **{job_type:dict(COMPUTE_WORKLOAD) for job_type in COMPUTE_JOB_TYPES},
 }
 # Stable project-wide advisory lock, not a per-process Python mutex.
 # Lock scope is one PostgreSQL transaction and is released on rollback/crash.
@@ -108,6 +110,11 @@ class MLDispatcher:
                                 payload=request['resources']
                             if candidate["job_type"] in ("train","evaluate"):
                                 candidate_nodes={k:v for k,v in nodes.items() if v.get("ml_runtime_ready") is True}
+                                if not candidate_nodes:continue
+                            elif candidate["job_type"] in COMPUTE_JOB_TYPES:
+                                # Math jobs run only where the heartbeat advertises
+                                # a ready Math runtime (capability math_runtime).
+                                candidate_nodes={k:v for k,v in nodes.items() if node_has_math_runtime(v)}
                                 if not candidate_nodes:continue
                             w=Workload(candidate["job_type"],cpu=float(payload.get("cpu",d["cpu"])),
                               ram_gb=float(payload.get("ram_gb",d["ram_gb"])),

@@ -1,0 +1,257 @@
+"""Real PostgreSQL: math.backtest.v1 jobs survive the loss of 1 and 2 of 3 nodes.
+
+Uses the production Grid schema (Database.ensure_schema + apply_migrations)
+in a throwaway schema, the production MLDispatcher / accept_assigned_job /
+MLOrchestratorService.recover lease machinery, the production history
+producer over real ohlcv_1m/candles_1m/derivatives_metrics rows, and a FAKE
+Math CLI subprocess (tests/_compute_job_support.py). Nodes are simulated in
+one process: a "lost" node is one that holds a lease and stops renewing it
+and stops heartbeating (drops out of the dispatcher's node view). Lease
+expiry is real database time (short leases), not a mocked clock.
+
+Requires POSTGRES_DSN (like the other *_postgres tests); skipped otherwise.
+"""
+import asyncio
+import json
+import os
+import uuid
+
+import pytest
+
+pytestmark = pytest.mark.skipif(not os.environ.get("POSTGRES_DSN"),
+                                reason="POSTGRES_DSN not set (real PostgreSQL integration)")
+
+from _compute_job_support import PYTHON, T0, fake_env, install_fake_math, request_body, sample_rows  # noqa: E402
+
+NODE = {"cpu_pct": 5.0, "ram_available": 64 * 1024 ** 3, "disk_free": 500 * 1024 ** 3,
+        "cpu_count": 16, "pressure_state": "NORMAL", "disk_pressure_state": "NORMAL",
+        "math_runtime": {"ready": True, "entry": "math_backtest", "job_types": ["math.backtest.v1"]}}
+
+
+class Grid:
+    """Throwaway schema + CONTROL-side services + simulated nodes."""
+
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.alive = {}
+
+    async def __aenter__(self):
+        import asyncpg
+        from grid.db import Database
+        from grid.migrations import apply_migrations
+        from grid.ml_artifact_store import LocalArtifactStore
+        dsn = os.environ["POSTGRES_DSN"]
+        self.schema = "compute_jobs_" + uuid.uuid4().hex
+        self.admin = await asyncpg.connect(dsn)
+        await self.admin.execute(f'CREATE SCHEMA "{self.schema}"')
+
+        async def setup(conn):
+            await conn.execute(f'SET search_path TO "{self.schema}"')
+        self.pool = await asyncpg.create_pool(dsn, min_size=1, max_size=6, setup=setup)
+        db = Database()
+        db.pool = self.pool
+        await db.ensure_schema()
+        await apply_migrations(self.pool)
+        o, t, d = sample_rows("BTCUSDT", minutes=3)
+        for r in o:
+            await self.pool.execute("""INSERT INTO ohlcv_1m(symbol,ts,open,high,low,close,volume,turnover)
+              VALUES('BTCUSDT',$1,$2,$3,$4,$5,$6,$7)""", r["ts"], r["open"], r["high"], r["low"],
+                                    r["close"], r["volume"], r["turnover"])
+        for r in t:
+            await self.pool.execute("""INSERT INTO candles_1m(symbol,ts,open,high,low,close,buy_volume,
+              sell_volume,delta,trade_count) VALUES('BTCUSDT',$1,1,1,1,1,$2,$3,$2::numeric-$3::numeric,$4)""",
+                                    r["ts"], r["buy_volume"], r["sell_volume"], r["trade_count"])
+        for r in d:
+            await self.pool.execute("""INSERT INTO derivatives_metrics(symbol,ts,open_interest,funding_rate,
+              mark_price,index_price,extra) VALUES('BTCUSDT',$1,$2,$3,$4,$5,$6::jsonb)""", r["ts"],
+                                    r["open_interest"], r["funding_rate"], r["mark_price"],
+                                    r["index_price"], r["extra"])
+        self.store = LocalArtifactStore(self.tmp / "artifacts")
+        self.fake = install_fake_math(self.tmp / "fake-math")
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.pool.close()
+        await self.admin.execute(f'DROP SCHEMA "{self.schema}" CASCADE')
+        await self.admin.close()
+
+    def http(self):
+        import httpx
+        from fastapi import FastAPI, HTTPException
+        import grid.compute_jobs as cj
+
+        def auth(token):
+            if token != "secret":
+                raise HTTPException(401, "bad grid token")
+
+        async def node_auth(node_id, cred, token):
+            auth(token)
+        app = FastAPI()
+        app.include_router(cj.build_router(lambda: self.pool, auth, node_auth, lambda: self.store))
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://grid",
+                                 headers={"x-grid-token": "secret"})
+
+    async def nodes(self):
+        return {n: dict(v) for n, v in self.alive.items()}
+
+    async def control_tick(self):
+        """One leader tick: requeue expired leases, then dispatch by capacity."""
+        from grid.ml_concurrency import acquire_service_lease
+        from grid.ml_dispatcher import MLDispatcher
+        from grid.ml_orchestrator_service import MLOrchestratorService
+        svc = getattr(self, "svc", None) or MLOrchestratorService(self.pool, None, None)
+        self.svc = svc
+        assert await acquire_service_lease(self.pool, "ml-orchestrator-leader", svc.owner, 30)
+        assert await svc.recover()
+        return await MLDispatcher(self.pool, self.nodes)(4, leader_owner=svc.owner)
+
+    async def dispatch_until_assigned(self, timeout=15):
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while loop.time() < end:
+            out = await self.control_tick()
+            if out:
+                return out
+            await asyncio.sleep(0.25)
+        raise AssertionError("job was not re-dispatched")
+
+    async def job_row(self, job_id):
+        return await self.pool.fetchrow("SELECT * FROM ml_jobs WHERE id=$1", uuid.UUID(job_id))
+
+    async def node_takes_and_dies(self, node_id):
+        """Node accepts its assignment with a 1 s lease, then is lost."""
+        from grid.ml_worker_protocol import accept_assigned_job
+        job = await accept_assigned_job(self.pool, node_id, lease_seconds=1)
+        assert job is not None
+        self.alive.pop(node_id)  # stops heartbeating
+        await asyncio.sleep(1.3)  # and never renews: lease expires
+        return job
+
+    async def node_runs(self, node_id, strategy_env=None, renew_every=30):
+        import grid.compute_jobs as cj
+        from grid.ml_worker_protocol import accept_assigned_job
+        job = await accept_assigned_job(self.pool, node_id, lease_seconds=120)
+        assert job is not None
+        return job, await cj.execute_local_math_job(
+            self.pool, job, node_id, self.store, python=PYTHON,
+            workspace_root=self.tmp / ("ws-" + node_id), renew_every=renew_every,
+            env=strategy_env or fake_env(self.fake))
+
+
+def _run(coro):
+    asyncio.run(coro)
+
+
+async def _submit(grid, strategy="ok"):
+    async with grid.http() as http:
+        r = await http.post("/compute/jobs", json=request_body(strategy))
+        assert r.status_code == 200, r.text
+        return r.json()["job_id"]
+
+
+def test_lost_node_job_is_requeued_and_completed_by_another_node(tmp_path):
+    async def scenario():
+        import grid.compute_jobs as cj
+        from grid.compute_history import market_history_bytes
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0), "pc-b": dict(NODE, cpu_pct=30.0)}
+            job_id = await _submit(g)
+            first = await g.control_tick()
+            assert [d["node_id"] for d in first] == ["pc-a"]  # most headroom wins
+            dead = await g.node_takes_and_dies("pc-a")
+
+            again = await g.dispatch_until_assigned()
+            assert [d["node_id"] for d in again] == ["pc-b"]
+            row = await g.job_row(job_id)
+            assert row["error"] == "recovered after expired lease"
+
+            # The lost node cannot read inputs for, or finalize, the job any more.
+            assert await cj.history_for_lease(g.pool, job_id, "pc-a", dead["lease_generation"],
+                                              "BTCUSDT") is None
+            job, final = await g.node_runs("pc-b")
+            assert final["status"] == "done" and final["result_status"] == "COMPLETED"
+            assert await cj.finalize_math_job(g.pool, g.store, job_id, "pc-a",
+                                              dead["lease_generation"], uuid.uuid4()) is None
+            row = await g.job_row(job_id)
+            assert (row["status"], row["lease_owner"], row["attempts"]) == ("done", "pc-b", 2)
+
+            async with g.http() as http:
+                j = (await http.get(f"/compute/jobs/{job_id}")).json()
+                assert j["status"] == "done" and j["result_available"] and j["node_id"] == "pc-b"
+                res = await http.get(f"/compute/jobs/{job_id}/result")
+                assert res.status_code == 200
+                result = json.loads(res.content)
+                assert result["schema"] == "math.backtest.result.v1" and result["job_id"] == job_id
+                hist, sha = await market_history_bytes(g.pool, "BTCUSDT", T0, T0 + 120_000)
+                assert result["history_sha256"] == {"BTCUSDT": sha}
+                assert result["metrics"] == {"candles": 3}
+                listed = (await http.get("/compute/jobs?limit=5")).json()["jobs"]
+                assert [x["job_id"] for x in listed] == [job_id]
+    _run(scenario())
+
+
+def test_two_of_three_nodes_lost_remaining_node_completes(tmp_path):
+    async def scenario():
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0), "pc-b": dict(NODE, cpu_pct=20.0),
+                       "pc-c": dict(NODE, cpu_pct=40.0)}
+            job_id = await _submit(g)
+            assert [d["node_id"] for d in await g.control_tick()] == ["pc-a"]
+            await g.node_takes_and_dies("pc-a")
+            assert [d["node_id"] for d in await g.dispatch_until_assigned()] == ["pc-b"]
+            await g.node_takes_and_dies("pc-b")
+            assert [d["node_id"] for d in await g.dispatch_until_assigned()] == ["pc-c"]
+            _, final = await g.node_runs("pc-c")
+            assert final["status"] == "done"
+            row = await g.job_row(job_id)
+            assert (row["status"], row["lease_owner"], row["attempts"], row["max_attempts"]) == \
+                ("done", "pc-c", 3, 3)
+    _run(scenario())
+
+
+def test_routes_cancel_result_and_capability_filter(tmp_path):
+    async def scenario():
+        async with Grid(tmp_path) as g:
+            g.alive = {"no-math": {k: v for k, v in NODE.items() if k != "math_runtime"}}
+            job_id = await _submit(g)
+            assert await g.control_tick() == []  # never placed without math_runtime
+            async with g.http() as http:
+                assert (await http.get(f"/compute/jobs/{job_id}/result")).status_code == 409
+                assert (await http.get(f"/compute/jobs/{uuid.uuid4()}")).status_code == 404
+                c = await http.post(f"/compute/jobs/{job_id}/cancel")
+                assert c.status_code == 200 and c.json()["status"] == "failed" and c.json()["cancelled"]
+                assert (await http.post(f"/compute/jobs/{job_id}/cancel")).status_code == 409
+                assert (await http.get(f"/compute/jobs/{job_id}/result")).status_code == 404
+                # history route is lease-fenced for nodes
+                r = await http.get(f"/ml/jobs/{job_id}/math/history/BTCUSDT",
+                                   params={"node_id": "no-math", "lease_generation": 1})
+                assert r.status_code == 409
+
+            # Math refusal (exit 2) finalizes as failed with Math's code and keeps the result.
+            g.alive = {"pc-a": dict(NODE)}
+            refused = await _submit(g, "refuse")
+            assert [d["node_id"] for d in await g.control_tick()] == ["pc-a"]
+            _, final = await g.node_runs("pc-a")
+            assert final["status"] == "failed" and final["error"] == "UNKNOWN_STRATEGY"
+            async with g.http() as http:
+                j = (await http.get(f"/compute/jobs/{refused}")).json()
+                assert j["status"] == "failed" and j["error"] == "MATH_REFUSED: UNKNOWN_STRATEGY"
+                assert json.loads((await http.get(f"/compute/jobs/{refused}/result")).content)["status"] == "FAILED"
+    _run(scenario())
+
+
+def test_cancel_while_running_stops_the_math_process(tmp_path):
+    async def scenario():
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE)}
+            job_id = await _submit(g, "sleep")
+            assert await g.control_tick()
+            running = asyncio.create_task(g.node_runs("pc-a", renew_every=0.2))
+            await asyncio.sleep(1.0)
+            async with g.http() as http:
+                assert (await http.post(f"/compute/jobs/{job_id}/cancel")).status_code == 200
+            with pytest.raises(RuntimeError, match="lease lost"):
+                await asyncio.wait_for(running, 15)
+            row = await g.job_row(job_id)
+            assert row["status"] == "failed" and row["error"].startswith("CANCELLED")
+    _run(scenario())

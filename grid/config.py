@@ -72,6 +72,11 @@ class Settings(BaseSettings):
     ml_artifact_root: str = "C:/ProgramData/BybitClusterGrid/ml-artifacts"
     ml_job_timeout_seconds: int = 21600
     ml_job_ram_limit_mb: int = 8192
+    # Math compute jobs (math.backtest.v1): interpreter that has the Math
+    # package installed ("" = this interpreter) and per-job ceilings.
+    math_python: str = ""
+    math_job_timeout_seconds: int = 3600
+    math_job_ram_limit_mb: int = 4096
     strategy_job_timeout_seconds: int = 21600
     strategy_cpu_soft_limit: float = 60
     strategy_ram_soft_limit: float = 72
