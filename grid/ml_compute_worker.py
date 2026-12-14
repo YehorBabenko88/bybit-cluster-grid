@@ -1,6 +1,8 @@
 import asyncio,json,os,sys
 from .config import settings
 from .ml_process_supervisor import run_supervised_process
+from .ml_artifact_store import LocalArtifactStore
+from .compute_jobs import COMPUTE_JOB_TYPES,execute_local_math_job
 from .ml_worker_protocol import accept_assigned_job,complete_running_job,fail_running_job,run_with_lease
 
 
@@ -14,6 +16,8 @@ def _job_json(job):
 
 
 async def execute_assigned_job(pool,job,node_id):
+    if job["job_type"] in COMPUTE_JOB_TYPES:
+        return await execute_local_math_job(pool,job,node_id,LocalArtifactStore(settings.ml_artifact_root))
     payload=dict(job["payload"] or {})
     if job["job_type"]!="train":
         raise ValueError("unsupported ML compute job type")
@@ -39,7 +43,9 @@ async def ml_compute_worker(pool,node_id,stop_event=None,poll_seconds=2):
         generation=int(job["lease_generation"])
         try:
             await execute_assigned_job(pool,job,node_id)
-            await complete_running_job(pool,job["id"],node_id,generation)
+            # Math compute jobs finalize themselves (result artifact + status).
+            if job["job_type"] not in COMPUTE_JOB_TYPES:
+                await complete_running_job(pool,job["id"],node_id,generation)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

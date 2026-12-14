@@ -37,6 +37,12 @@ from .tailscale_provisioning import create_one_time_auth_key,TailscaleProvisioni
 from .scientific_service import ScientificResearchService
 from .historical_science_import import import_historical_science
 from .system_lifecycle import get_phase,advance_phase,phase_capabilities,PHASES
+from . import compute_jobs
+
+# Producer recorded on lifecycle transitions caused by a historical-science
+# import. New records name Math (the computation owner); earlier records with
+# the donor value "strattester" stay valid and are read unchanged.
+HISTORICAL_HANDOFF_SOURCE="math"
 
 log=logging.getLogger("coordinator")
 app=FastAPI(title="Bybit Cluster Grid Coordinator")
@@ -179,6 +185,11 @@ async def node_auth(node_id,credential,fleet_token):
     if credential and await authenticate_agent(db.pool,node_id,credential):
         return
     auth(fleet_token)
+
+# Math compute jobs (math.backtest.v1) on the ML job queue: Terminan routes
+# under /compute/jobs (shared token) and the leased-node history route.
+app.include_router(compute_jobs.build_router(lambda: db.pool, auth, node_auth,
+                                             lambda: LocalArtifactStore(settings.ml_artifact_root)))
 
 @app.post("/heartbeat")
 async def heartbeat(payload:dict,x_grid_token:str=Header(default=""),x_node_credential:str=Header(default="")):
@@ -464,6 +475,14 @@ async def upload_ml_artifact(job_id:str,request:Request,node_id:str,lease_genera
 async def finalize_ml_job(job_id:str,payload:dict,x_grid_token:str=Header(default=""),x_node_credential:str=Header(default="")):
     node_id=str(payload.get("node_id",""));generation=int(payload.get("lease_generation",-1))
     await node_auth(node_id,x_node_credential,x_grid_token)
+    if await compute_jobs.is_compute_job(db.pool,job_id):
+        try:
+            result=await compute_jobs.finalize_math_job(db.pool,LocalArtifactStore(settings.ml_artifact_root),
+                                                        job_id,node_id,generation,payload.get("artifact_id"))
+        except compute_jobs.ComputeJobError as e:
+            raise HTTPException(400,{"code":e.code,"message":str(e)})
+        if not result:raise HTTPException(409,"stale compute job lease or artifact")
+        return result
     result=await ml_finalize_model(db.pool,job_id,node_id,generation,payload.get("artifact_id"),payload.get("metrics"))
     if not result:raise HTTPException(409,"stale ML lease or artifact")
     return result
@@ -537,7 +556,7 @@ async def scientific_history_import(payload:dict,x_grid_token:str=Header(default
         except ValueError as e:raise HTTPException(400,str(e))
     try:result=await import_historical_science(db.pool,payload)
     except ValueError as e:raise HTTPException(400,str(e))
-    # Verified Strattester handoff is proof that the historical prerequisites
+    # Verified historical handoff (Math; legacy bundles came from Strattester) is proof that the historical prerequisites
     # were completed outside Grid. Advance the local lifecycle monotonically.
     current=(await get_phase(db.pool))["phase"]
     for target in ("MARKET_HISTORY_SYNC","HISTORICAL_STRATEGY_RESEARCH",
@@ -545,7 +564,7 @@ async def scientific_history_import(payload:dict,x_grid_token:str=Header(default
         if current==target:continue
         if PHASES.index(current)<PHASES.index(target):
             await advance_phase(db.pool,target,{"historical_science_bundle":result["bundle_id"],
-                                                "handoff_source":"strattester"})
+                                                "handoff_source":HISTORICAL_HANDOFF_SOURCE})
             current=target
     return result
 

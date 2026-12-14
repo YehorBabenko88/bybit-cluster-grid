@@ -27,6 +27,7 @@ from .integrity_guard import verify_manifest
 from .command_receipts import CommandReceiptStore
 from .ml_transport_client import MLTransportClient
 from .ml_agent_worker import ml_agent_loop
+from .compute_jobs import probe_math_runtime
 
 log=logging.getLogger("worker")
 
@@ -452,7 +453,9 @@ class Worker:
 
         health_task=asyncio.create_task(health_monitor())
         assignment_watchdog_task=asyncio.create_task(self.assignment_watchdog())
-        if ml_runtime_ready():
+        # The leased-job agent also serves math.backtest.v1 jobs, so start it
+        # when either the ML runtime or the Math runtime is usable here.
+        if ml_runtime_ready() or await asyncio.to_thread(probe_math_runtime):
             client=MLTransportClient(NODE_ID)
             def ml_can_claim():
                 try:

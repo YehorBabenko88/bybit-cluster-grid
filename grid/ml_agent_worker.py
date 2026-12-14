@@ -2,6 +2,7 @@ import asyncio,hashlib,json,os,pathlib,shutil,sys,tempfile,time
 from .config import settings
 from .ml_process_supervisor import run_supervised_process
 from .ml_remote_lease import run_remote_lease
+from .compute_jobs import COMPUTE_JOB_TYPES,execute_remote_math_job
 
 
 def verify_dataset_bundle(dataset):
@@ -111,6 +112,8 @@ def _resource_limits(payload):
 
 
 async def execute_remote_job(client,job):
+    if job.get("job_type") in COMPUTE_JOB_TYPES:
+        return await execute_remote_math_job(client,job)
     if job.get("job_type")!="train":raise ValueError("unsupported remote ML job type")
     payload=dict(job.get("payload") or {})
     timeout,ram=_resource_limits(payload)

@@ -1,4 +1,5 @@
 import aiohttp
+import hashlib
 import os
 from .config import settings
 from .credential_store import node_credential
@@ -49,6 +50,24 @@ class MLTransportClient:
         return {"dataset_id":first["dataset_id"],"dataset_hash":first["dataset_hash"],
                 "feature_version":first.get("feature_version"),
                 "sample_count":int(first.get("sample_count",0)),"samples":samples}
+
+    async def math_history(self,job,symbol):
+        """Canonical history bytes for one symbol of a leased math job (None: stale lease)."""
+        params={"node_id":self.node_id,"lease_generation":job["lease_generation"]}
+        owned=self.session is None
+        session=self.session or aiohttp.ClientSession()
+        try:
+            async with session.get(settings.coordinator_url+f"/ml/jobs/{job['id']}/math/history/{symbol}",
+                                   params=params,headers=self.headers(),
+                                   timeout=aiohttp.ClientTimeout(total=300)) as r:
+                if r.status==409:return None
+                r.raise_for_status()
+                data=await r.read()
+        finally:
+            if owned:await session.close()
+        if hashlib.sha256(data).hexdigest()!=r.headers.get("x-content-sha256"):
+            raise ValueError("history sha256 mismatch in transfer")
+        return data
 
     async def artifact(self,job,data,sha256):
         params={"node_id":self.node_id,"lease_generation":job["lease_generation"],"sha256":sha256}

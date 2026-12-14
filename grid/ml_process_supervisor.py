@@ -71,8 +71,13 @@ async def terminate_process_tree(proc,grace_seconds=5):
 
 async def run_supervised_process(argv,*,timeout_seconds,ram_limit_mb=None,
                                  poll_seconds=.5,grace_seconds=5,
-                                 env=None,cwd=None):
-    """Run heavy compute in a child process with polled RAM/time limits and bounded output."""
+                                 env=None,cwd=None,accept_returncodes=(0,),
+                                 with_returncode=False):
+    """Run heavy compute in a child process with polled RAM/time limits and bounded output.
+
+    Exit codes outside ``accept_returncodes`` raise. With ``with_returncode``
+    the result is ``(returncode, stdout_tail)`` instead of ``stdout_tail``.
+    """
     if not argv:
         raise ValueError("argv is required")
     if float(timeout_seconds)<=0:
@@ -136,9 +141,11 @@ async def run_supervised_process(argv,*,timeout_seconds,ram_limit_mb=None,
             await asyncio.wait_for(asyncio.gather(*drains),timeout=max(1.0,float(grace_seconds)))
         except asyncio.TimeoutError:
             raise ProcessLimitError("ML subprocess output pipes remained open after exit")
-        if proc.returncode!=0:
+        if proc.returncode not in tuple(accept_returncodes):
             tail=_tail_bytes(stderr_tail).decode("utf-8","replace")[-4000:]
             raise RuntimeError(f"ML subprocess exited {proc.returncode}: {tail}")
+        if with_returncode:
+            return proc.returncode,_tail_bytes(stdout_tail)
         return _tail_bytes(stdout_tail)
     except asyncio.CancelledError:
         await terminate_process_tree(proc,grace_seconds)
