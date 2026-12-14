@@ -224,3 +224,102 @@ def test_math_t_real_cli_http_zero_one_two_worker_losses(tmp_path, monkeypatch):
     dsn, math, terminan = _inputs()
     monkeypatch.setenv("POSTGRES_DSN", dsn)
     asyncio.run(_scenario(tmp_path, math, terminan))
+
+
+async def _terminal_outcomes(tmp_path, math, terminan):
+    """Distinguish rejected control, pending, cancelled, and real Math refusal."""
+    import httpx
+    import grid.compute_jobs as cj
+    from grid.ml_worker_protocol import accept_assigned_job
+
+    body = request_body("legacy_grid")
+    body["strategy"]["version"] = "1.0"
+    async with Grid(tmp_path) as g, _grid_http(g) as grid_url:
+        async with _terminan_http(terminan, grid_url, tmp_path / "terminal") as term_url:
+            headers = {"Origin": term_url, "X-Terminan-Control": "1",
+                       "X-Terminan-Operator-Token": OPERATOR, "Sec-Fetch-Site": "same-origin"}
+            async with httpx.AsyncClient(base_url=term_url, timeout=20, trust_env=False) as t, \
+                       httpx.AsyncClient(base_url=grid_url, timeout=20, trust_env=False,
+                                         headers={"x-grid-token": GRID_TOKEN}) as grid:
+                # The operator boundary must refuse before creating a Grid job.
+                before = await _read_json(grid, "/compute/jobs")
+                wrong = {**headers, "X-Terminan-Operator-Token": "invalid-operator-token"}
+                denied = await t.post("/api/control/jobs", json=body, headers=wrong)
+                assert denied.status_code == 401
+                assert denied.json()["error"] == "OPERATOR_TOKEN_INVALID"
+                assert await _read_json(grid, "/compute/jobs") == before
+
+                # Pending has no result yet; cancellation must not fabricate one.
+                r = await t.post("/api/control/jobs", json=body, headers=headers)
+                assert r.status_code == 200, r.text
+                cancelled_id = r.json()["job_id"]
+                cp = f"/compute/jobs/{cancelled_id}"
+                pending = await _read_json(t, "/api" + cp)
+                assert pending["state"] == "OK"
+                assert pending["data"]["status"] == "queued"
+                assert pending["data"]["result_available"] is False
+                waiting = await _read_json(t, "/api" + cp + "/result")
+                assert waiting["state"] == "UNAVAILABLE" and waiting["data"] is None
+                r = await t.post("/api/control/jobs/" + cancelled_id + "/cancel",
+                                 json={}, headers=headers)
+                assert r.status_code == 200, r.text
+                cancelled = await _read_json(grid, cp)
+                assert cancelled["status"] == "failed" and cancelled["cancelled"] is True
+                assert cancelled["result_available"] is False
+                view = await _read_json(t, "/api" + cp)
+                assert view["state"] == "OK" and view["data"]["status"] == "failed"
+                assert view["data"]["result_available"] is False
+                assert view["data"]["error"].startswith("CANCELLED")
+                assert (await grid.get(cp + "/result")).status_code == 404
+                assert (await t.get("/api" + cp + "/result")).status_code == 404
+
+                # A valid request with an unregistered strategy is rejected by
+                # the actual Math CLI, not a fake worker. It has a real FAILED
+                # result artifact; queue failure alone does not mean no result.
+                bad_body = request_body("math_t_nonexistent_strategy")
+                bad_body["strategy"]["version"] = "1.0"
+                r = await t.post("/api/control/jobs", json=bad_body, headers=headers)
+                assert r.status_code == 200, r.text
+                refused_id = r.json()["job_id"]
+                rp = f"/compute/jobs/{refused_id}"
+                g.alive = {"pc-a": dict(NODE)}
+                assert [d["node_id"] for d in await g.control_tick()] == ["pc-a"]
+                job = await accept_assigned_job(g.pool, "pc-a", lease_seconds=120,
+                                                job_types=cj.COMPUTE_JOB_TYPES)
+                assert job is not None and str(job["id"]) == refused_id
+                final = await cj.execute_local_math_job(
+                    g.pool, job, "pc-a", g.store, python=math,
+                    workspace_root=tmp_path / "real-math", env=_child_env())
+                assert final["status"] == "failed" and final["result_status"] == "FAILED"
+                refused = await _read_json(grid, rp)
+                assert refused["status"] == "failed" and refused["cancelled"] is False
+                assert refused["result_available"] is True and refused["attempts"] == 1
+                raw = await grid.get(rp + "/result")
+                assert raw.status_code == 200
+                assert hashlib.sha256(raw.content).hexdigest() == raw.headers["x-content-sha256"]
+                doc = raw.json()
+                assert doc["job_id"] == refused_id and doc["schema"] == "math.backtest.result.v1"
+                assert doc["status"] == "FAILED" and doc["error"] == "UNKNOWN_STRATEGY"
+                assert doc["history_sha256"] == {} and doc["metrics"] == {} and doc["trades"] == 0
+                assert doc["execution_authority"] is False and doc["trading_authorized"] is False
+                assert doc["request_sha256"] == hashlib.sha256(
+                    cj.canonical_json(refused["request"])).hexdigest()
+                shown = await _read_json(t, "/api" + rp + "/result")
+                assert shown["state"] == "OK"
+                for key in ("schema", "job_id", "status", "error", "request_sha256",
+                            "history_sha256", "metrics", "trades",
+                            "execution_authority", "trading_authorized"):
+                    assert shown["data"][key] == doc[key], key
+                listed = await _read_json(t, "/api/compute/jobs")
+                assert listed["state"] == "OK"
+                by_id = {j["job_id"]: j for j in listed["data"]}
+                assert by_id[cancelled_id]["result_available"] is False
+                assert by_id[refused_id]["result_available"] is True
+                assert all(by_id[j]["status"] == "failed"
+                           for j in (cancelled_id, refused_id))
+
+
+def test_math_t_real_cli_http_cancelled_vs_failed_result(tmp_path, monkeypatch):
+    dsn, math, terminan = _inputs()
+    monkeypatch.setenv("POSTGRES_DSN", dsn)
+    asyncio.run(_terminal_outcomes(tmp_path, math, terminan))
