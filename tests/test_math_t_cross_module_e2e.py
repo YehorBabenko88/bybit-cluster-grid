@@ -245,7 +245,8 @@ async def _terminal_outcomes(tmp_path, math, terminan):
                 before = await _read_json(grid, "/compute/jobs")
                 wrong = {**headers, "X-Terminan-Operator-Token": "invalid-operator-token"}
                 denied = await t.post("/api/control/jobs", json=body, headers=wrong)
-                assert denied.status_code == 403
+                assert denied.status_code == 401
+                assert denied.json()["error"] == "OPERATOR_TOKEN_INVALID"
                 assert await _read_json(grid, "/compute/jobs") == before
 
                 # Pending has no result yet; cancellation must not fabricate one.
@@ -299,6 +300,7 @@ async def _terminal_outcomes(tmp_path, math, terminan):
                 doc = raw.json()
                 assert doc["job_id"] == refused_id and doc["schema"] == "math.backtest.result.v1"
                 assert doc["status"] == "FAILED" and doc["error"] == "UNKNOWN_STRATEGY"
+                assert doc["history_sha256"] == {} and doc["metrics"] == {} and doc["trades"] == 0
                 assert doc["execution_authority"] is False and doc["trading_authorized"] is False
                 assert doc["request_sha256"] == hashlib.sha256(
                     cj.canonical_json(refused["request"])).hexdigest()
