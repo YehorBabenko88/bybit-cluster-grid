@@ -3,7 +3,7 @@ from .config import settings
 from .ml_process_supervisor import run_supervised_process
 from .ml_artifact_store import LocalArtifactStore
 from .compute_jobs import COMPUTE_JOB_TYPES,execute_local_math_job
-from .ml_worker_protocol import accept_assigned_job,complete_running_job,fail_running_job,run_with_lease
+from .ml_worker_protocol import GENERIC_WORKER_JOB_TYPES,accept_assigned_job,complete_running_job,fail_running_job,run_with_lease
 
 
 def _job_json(job):
@@ -35,7 +35,7 @@ async def execute_assigned_job(pool,job,node_id):
 async def ml_compute_worker(pool,node_id,stop_event=None,poll_seconds=2):
     stop_event=stop_event or asyncio.Event()
     while not stop_event.is_set():
-        job=await accept_assigned_job(pool,node_id)
+        job=await accept_assigned_job(pool,node_id,job_types=GENERIC_WORKER_JOB_TYPES)
         if not job:
             try:await asyncio.wait_for(stop_event.wait(),timeout=float(poll_seconds))
             except asyncio.TimeoutError:pass

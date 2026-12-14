@@ -733,9 +733,10 @@ async def get_ml_dataset(job_id:str,node_id:str,lease_generation:int,offset:int=
 async def upload_ml_artifact(job_id:str,request:Request,node_id:str,lease_generation:int,sha256:str,
                              x_grid_token:str=Header(default=""),x_node_credential:str=Header(default="")):
     await node_auth(node_id,x_node_credential,x_grid_token)
-    if not await ml_train_lease_valid(db.pool,job_id,node_id,lease_generation):
+    compute=await compute_jobs.compute_lease_valid(db.pool,job_id,node_id,lease_generation)
+    if not compute and not await ml_train_lease_valid(db.pool,job_id,node_id,lease_generation):
         raise HTTPException(409,"stale or non-training ML lease")
-    max_bytes=256*1024*1024
+    max_bytes=16*1024*1024 if compute else 256*1024*1024
     declared=int(request.headers.get("content-length","0") or 0)
     if declared>max_bytes:raise HTTPException(413,"artifact too large")
     store=LocalArtifactStore(settings.ml_artifact_root)
@@ -753,7 +754,8 @@ async def upload_ml_artifact(job_id:str,request:Request,node_id:str,lease_genera
         if actual!=sha256:raise HTTPException(400,"artifact sha256 mismatch")
         saved=store.adopt_temp(tmp,size,actual)
         tmp=None
-        result=await ml_register_saved_artifact(db.pool,job_id,node_id,lease_generation,saved)
+        register=compute_jobs.register_result_artifact if compute else ml_register_saved_artifact
+        result=await register(db.pool,job_id,node_id,lease_generation,saved)
         if result is None:
             store.delete_uri(saved["storage_uri"])
             raise HTTPException(409,"stale ML lease")

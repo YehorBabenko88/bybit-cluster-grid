@@ -2,8 +2,15 @@ import asyncio
 from .ml_retry import fail_or_retry,classify_failure
 from .ml_concurrency import renew_ml_job,finish_ml_job
 
+from .compute_jobs import COMPUTE_JOB_TYPES
+
+# Kinds a worker may lease explicitly. Math compute jobs (math.backtest.v1) are
+# leased by the generic ML workers that run them through the Math CLI.
+ACCEPTABLE_JOB_TYPES=('train','stratt_data_first_v1',*COMPUTE_JOB_TYPES)
+GENERIC_WORKER_JOB_TYPES=('train',*COMPUTE_JOB_TYPES)
+
 async def accept_assigned_job(pool,node_id,lease_seconds=120,*,job_types=('train',),admission=None):
-    if type(job_types) is not tuple or not job_types or len(set(job_types))!=len(job_types) or any(k not in ('train','stratt_data_first_v1') for k in job_types):raise ValueError('unsupported worker kinds')
+    if type(job_types) is not tuple or not job_types or len(set(job_types))!=len(job_types) or any(k not in ACCEPTABLE_JOB_TYPES for k in job_types):raise ValueError('unsupported worker kinds')
     async with pool.acquire() as c:
         async with c.transaction():
             row=await c.fetchrow("""SELECT * FROM ml_jobs

@@ -189,10 +189,22 @@ def history_from_rows(symbol, start_ms, end_ms, ohlcv_rows, trade_rows, derivati
 async def build_market_history(con, symbol, start_ms, end_ms):
     """Read one symbol's inclusive window from Grid's tables; return the document."""
     _check_window(symbol, start_ms, end_ms)
+    if hasattr(con, "acquire"):
+        async with con.acquire() as c:
+            return await build_market_history(c, symbol, start_ms, end_ms)
     args = (symbol, dt_of(start_ms), dt_of(end_ms), MAX_ROWS + 1)
-    ohlcv = await con.fetch(OHLCV_SQL, *args)
-    trades = await con.fetch(TRADE_AGG_SQL, *args)
-    derivatives = await con.fetch(DERIVATIVES_SQL, *args)
+
+    async def read():
+        return (await con.fetch(OHLCV_SQL, *args), await con.fetch(TRADE_AGG_SQL, *args),
+                await con.fetch(DERIVATIVES_SQL, *args))
+    in_tx = getattr(con, "is_in_transaction", None)
+    if in_tx is not None and not in_tx():
+        # One snapshot for all three tables: a concurrent writer cannot make the
+        # document mix candles from one moment with derivatives from another.
+        async with con.transaction(isolation="repeatable_read", readonly=True):
+            ohlcv, trades, derivatives = await read()
+    else:
+        ohlcv, trades, derivatives = await read()
     return history_from_rows(symbol, start_ms, end_ms, ohlcv, trades, derivatives)
 
 

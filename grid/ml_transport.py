@@ -1,5 +1,5 @@
 import hashlib,json,uuid
-from .ml_worker_protocol import accept_assigned_job,renew_running_job,complete_running_job,fail_running_job
+from .ml_worker_protocol import GENERIC_WORKER_JOB_TYPES,accept_assigned_job,renew_running_job,complete_running_job,fail_running_job
 from .ml_artifact_store import LocalArtifactStore
 from .ml_training_worker import TrainingWorker
 
@@ -15,7 +15,7 @@ def _public_job(row):
 
 
 async def claim(pool,node_id):
-    row=await accept_assigned_job(pool,node_id)
+    row=await accept_assigned_job(pool,node_id,job_types=GENERIC_WORKER_JOB_TYPES)
     return _public_job(row) if row else None
 
 

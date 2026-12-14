@@ -21,6 +21,7 @@ import pytest
 pytestmark = pytest.mark.skipif(not os.environ.get("POSTGRES_DSN"),
                                 reason="POSTGRES_DSN not set (real PostgreSQL integration)")
 
+from grid.compute_jobs import COMPUTE_JOB_TYPES  # noqa: E402
 from _compute_job_support import PYTHON, T0, fake_env, install_fake_math, request_body, sample_rows  # noqa: E402
 
 NODE = {"cpu_pct": 5.0, "ram_available": 64 * 1024 ** 3, "disk_free": 500 * 1024 ** 3,
@@ -121,7 +122,7 @@ class Grid:
     async def node_takes_and_dies(self, node_id):
         """Node accepts its assignment with a 1 s lease, then is lost."""
         from grid.ml_worker_protocol import accept_assigned_job
-        job = await accept_assigned_job(self.pool, node_id, lease_seconds=1)
+        job = await accept_assigned_job(self.pool, node_id, lease_seconds=1, job_types=COMPUTE_JOB_TYPES)
         assert job is not None
         self.alive.pop(node_id)  # stops heartbeating
         await asyncio.sleep(1.3)  # and never renews: lease expires
@@ -130,7 +131,7 @@ class Grid:
     async def node_runs(self, node_id, strategy_env=None, renew_every=30):
         import grid.compute_jobs as cj
         from grid.ml_worker_protocol import accept_assigned_job
-        job = await accept_assigned_job(self.pool, node_id, lease_seconds=120)
+        job = await accept_assigned_job(self.pool, node_id, lease_seconds=120, job_types=COMPUTE_JOB_TYPES)
         assert job is not None
         return job, await cj.execute_local_math_job(
             self.pool, job, node_id, self.store, python=PYTHON,
@@ -254,4 +255,97 @@ def test_cancel_while_running_stops_the_math_process(tmp_path):
                 await asyncio.wait_for(running, 15)
             row = await g.job_row(job_id)
             assert row["status"] == "failed" and row["error"].startswith("CANCELLED")
+    _run(scenario())
+
+
+async def _lease_and_fetch_then_expire(g, node_id):
+    """Node leases, receives (pins) the history, then is lost and its lease expires."""
+    import grid.compute_jobs as cj
+    from grid.ml_worker_protocol import accept_assigned_job
+    job = await accept_assigned_job(g.pool, node_id, lease_seconds=60, job_types=COMPUTE_JOB_TYPES)
+    data, sha = await cj.history_for_lease(g.pool, job["id"], node_id, job["lease_generation"],
+                                           "BTCUSDT")
+    g.alive.pop(node_id)
+    await g.pool.execute("UPDATE ml_jobs SET lease_until=clock_timestamp()-interval '1 second' "
+                         "WHERE id=$1", job["id"])
+    return job, sha
+
+
+def test_retry_with_unchanged_history_completes_with_pinned_input(tmp_path):
+    async def scenario():
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0), "pc-b": dict(NODE, cpu_pct=30.0)}
+            job_id = await _submit(g)
+            await g.control_tick()
+            _, sha = await _lease_and_fetch_then_expire(g, "pc-a")
+            assert [d["node_id"] for d in await g.dispatch_until_assigned()] == ["pc-b"]
+            _, final = await g.node_runs("pc-b")
+            assert final["status"] == "done"
+            async with g.http() as http:
+                result = json.loads((await http.get(f"/compute/jobs/{job_id}/result")).content)
+            assert result["history_sha256"] == {"BTCUSDT": sha}
+    _run(scenario())
+
+
+def test_history_changed_after_first_lease_is_a_typed_refusal_not_a_silent_recompute(tmp_path):
+    async def scenario():
+        import grid.compute_jobs as cj
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0), "pc-b": dict(NODE, cpu_pct=30.0)}
+            job_id = await _submit(g)
+            await g.control_tick()
+            await _lease_and_fetch_then_expire(g, "pc-a")
+            # A corrected historical row lands between the two attempts.
+            await g.pool.execute("UPDATE ohlcv_1m SET close=close+1 WHERE symbol='BTCUSDT' "
+                                 "AND ts=(SELECT min(ts) FROM ohlcv_1m WHERE symbol='BTCUSDT')")
+            assert [d["node_id"] for d in await g.dispatch_until_assigned()] == ["pc-b"]
+            with pytest.raises(cj.ComputeJobError) as err:
+                await g.node_runs("pc-b")
+            assert err.value.code == "HISTORY_CHANGED"
+            row = await g.job_row(job_id)
+            assert row["status"] == "failed" and row["error"].startswith("HISTORY_CHANGED: BTCUSDT")
+            async with g.http() as http:
+                assert (await http.get(f"/compute/jobs/{job_id}/result")).status_code == 404
+    _run(scenario())
+
+
+def test_finalize_refuses_valid_looking_result_with_wrong_history_digest(tmp_path):
+    async def scenario():
+        import hashlib
+        import grid.compute_jobs as cj
+        from grid.compute_history import canonical_json
+        from grid.ml_worker_protocol import accept_assigned_job
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0)}
+            job_id = await _submit(g)
+            await g.control_tick()
+            job = await accept_assigned_job(g.pool, "pc-a", lease_seconds=60, job_types=COMPUTE_JOB_TYPES)
+            gen = job["lease_generation"]
+            await cj.history_for_lease(g.pool, job_id, "pc-a", gen, "BTCUSDT")
+            request = cj.job_request(job)
+            forged = {"schema": "math.backtest.result.v1", "job_id": job_id, "status": "COMPLETED",
+                      "error": None, "request_sha256": hashlib.sha256(canonical_json(request)).hexdigest(),
+                      "history_sha256": {"BTCUSDT": "1" * 64}, "metrics": {}, "trades": 0,
+                      "math_version": "x", "execution_authority": False, "trading_authorized": False}
+            saved = g.store.put_bytes(canonical_json(forged))
+            reg = await cj.register_result_artifact(g.pool, job["id"], "pc-a", gen, saved)
+            with pytest.raises(cj.ComputeJobError) as err:
+                await cj.finalize_math_job(g.pool, g.store, job_id, "pc-a", gen, reg["artifact_id"])
+            assert err.value.code == "RESULT_INVALID"
+            row = await g.job_row(job_id)
+            assert row["status"] == "running"  # not marked done; retried after lease expiry
+    _run(scenario())
+
+
+def test_generic_worker_claim_paths_lease_math_jobs(tmp_path):
+    """Candidate workers lease typed kinds: the generic DB-less claim must include Math jobs."""
+    async def scenario():
+        from grid.ml_transport import claim
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0)}
+            job_id = await _submit(g)
+            assert [d["node_id"] for d in await g.control_tick()] == ["pc-a"]
+            leased = await claim(g.pool, "pc-a")
+            assert leased is not None and leased["id"] == job_id
+            assert leased["job_type"] == "math.backtest.v1"
     _run(scenario())

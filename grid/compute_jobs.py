@@ -53,6 +53,7 @@ CAPABILITY = "math_runtime"
 REQUEST_SCHEMA = "math.backtest.job.v1"
 RESULT_SCHEMA = "math.backtest.result.v1"
 RESULT_ARTIFACT_TYPE = "MATH_BACKTEST_RESULT"
+UPLOAD_ARTIFACT_TYPE = "MATH_BACKTEST_RESULT_UPLOAD"  # until finalize verifies it
 MATH_ENTRY = "math_backtest"
 EXIT_COMPLETED = 0
 EXIT_REFUSED = 2
@@ -177,7 +178,9 @@ def job_request(job):
 
 _PROBE_LOCK = threading.Lock()
 _PROBE = {"at": 0.0, "ready": False, "running": False, "python": None}
+HISTORY_MANIFEST_KEY = "history_manifest"
 PROBE_TTL_SECONDS = 300
+PROBE_GRACE_SECONDS = 30
 
 
 def math_python():
@@ -204,7 +207,9 @@ def math_runtime_status():
     python = math_python()
     now = time.monotonic()
     with _PROBE_LOCK:
-        fresh = _PROBE["python"] == python and _PROBE["at"] and now - _PROBE["at"] < PROBE_TTL_SECONDS
+        same = _PROBE["python"] == python and _PROBE["at"]
+        age = now - _PROBE["at"]
+        fresh = same and age < PROBE_TTL_SECONDS
         if not fresh and not _PROBE["running"]:
             _PROBE["running"] = True
             try:
@@ -212,7 +217,10 @@ def math_runtime_status():
                                  name="grid-math-readiness", daemon=True).start()
             except RuntimeError:
                 _PROBE["running"] = False
-        ready = bool(_PROBE["ready"]) and _PROBE["python"] == python
+        # Fail closed: a result older than TTL + grace is not evidence, whether the
+        # refresh is pending, still running or its thread could not start. The grace
+        # (one probe timeout) keeps a healthy node from flapping during refresh.
+        ready = bool(same and age < PROBE_TTL_SECONDS + PROBE_GRACE_SECONDS and _PROBE["ready"])
     return {"ready": ready, "entry": MATH_ENTRY, "job_types": list(COMPUTE_JOB_TYPES)}
 
 
@@ -343,7 +351,101 @@ async def history_for_lease(pool, job_id, node_id, generation, symbol):
         return None
     if symbol not in request["symbols"]:
         raise ComputeJobError("UNKNOWN_SYMBOL", symbol)
-    return await market_history_bytes(pool, symbol, request["start_ms"], request["end_ms"])
+    data, sha = await market_history_bytes(pool, symbol, request["start_ms"], request["end_ms"])
+    pinned = await _pin_history(pool, job_id, node_id, generation, symbol, sha)
+    if pinned is None:
+        return None
+    if pinned != sha:
+        # The job's input identity is the first served history. A retry after the
+        # stored rows changed must not silently compute on different input: refuse
+        # the job (typed, terminal); the operator resubmits it as a new job.
+        await _refuse_job(pool, job_id, node_id, generation,
+                          f"HISTORY_CHANGED: {symbol} history differs from the pinned "
+                          "input of this job; resubmit as a new job")
+        raise ComputeJobError("HISTORY_CHANGED", symbol)
+    return data, sha
+
+
+def history_manifest(job):
+    """``{symbol: sha256}`` of the history first served for this job (pinned input)."""
+    manifest = payload_dict(job["payload"]).get(HISTORY_MANIFEST_KEY) or {}
+    if type(manifest) is not dict or any(type(v) is not str or not _HEX64.fullmatch(v)
+                                         for v in manifest.values()):
+        raise ComputeJobError("INVALID_PAYLOAD", "history manifest malformed")
+    return manifest
+
+
+async def _pin_history(pool, job_id, node_id, generation, symbol, sha):
+    """Pin ``sha`` as the job's input for ``symbol`` unless already pinned; return the pin."""
+    jid = _uuid(job_id)
+    async with pool.acquire() as c:
+        async with c.transaction():
+            row = await c.fetchrow("""SELECT id,payload FROM ml_jobs WHERE id=$1 AND lease_owner=$2
+              AND lease_generation=$3 AND status='running' AND lease_until>=clock_timestamp()
+              AND job_type=ANY($4::text[]) FOR UPDATE""", jid, str(node_id), int(generation),
+                                   list(COMPUTE_JOB_TYPES))
+            if not row:
+                return None
+            payload = payload_dict(row["payload"])
+            manifest = history_manifest(row)
+            if symbol not in manifest:
+                manifest = {**manifest, symbol: sha}
+                payload[HISTORY_MANIFEST_KEY] = manifest
+                await c.execute("UPDATE ml_jobs SET payload=$2::jsonb WHERE id=$1", jid,
+                                json.dumps(payload, sort_keys=True))
+            return manifest[symbol]
+
+
+async def _refuse_job(pool, job_id, node_id, generation, error):
+    """Fenced terminal refusal of a leased compute job."""
+    jid = _uuid(job_id)
+    async with pool.acquire() as c:
+        async with c.transaction():
+            done = await c.execute("""UPDATE ml_jobs SET status='failed',finished_at=clock_timestamp(),
+              lease_until=NULL,error=$4 WHERE id=$1 AND lease_owner=$2 AND lease_generation=$3
+              AND status='running' AND job_type=ANY($5::text[])""", jid, str(node_id),
+                                   int(generation), error[:4000], list(COMPUTE_JOB_TYPES))
+            if done.endswith(" 1"):
+                await c.execute("DELETE FROM ml_resource_reservations WHERE job_id=$1", jid)
+
+
+async def compute_lease_valid(pool, job_id, node_id, generation):
+    """Admission for a result upload: a running compute job held by (node, generation)."""
+    jid = _uuid(job_id)
+    if jid is None:
+        return False
+    row = await pool.fetchrow("""SELECT job_type FROM ml_jobs WHERE id=$1 AND lease_owner=$2
+      AND lease_generation=$3 AND status='running' AND lease_until>=clock_timestamp()""",
+                              jid, str(node_id), int(generation))
+    # The kind is compared here, not only in SQL: any other leased kind
+    # (train, DataFirst) is never admitted to the compute result path.
+    return row is not None and row.get("job_type") in COMPUTE_JOB_TYPES
+
+
+async def register_result_artifact(pool, job_id, node_id, generation, saved):
+    """Record an uploaded ``result.json`` for a leased compute job (fenced), or ``None``.
+
+    The training artifact path is restricted to ``train`` jobs; compute results
+    have their own fenced registration. The row stays an upload until
+    ``finalize_math_job`` verifies it and marks it the job's result.
+    """
+    jid = _uuid(job_id)
+    if jid is None:
+        return None
+    async with pool.acquire() as c:
+        async with c.transaction():
+            row = await c.fetchrow("""SELECT id FROM ml_jobs WHERE id=$1 AND lease_owner=$2
+              AND lease_generation=$3 AND status='running' AND lease_until>=clock_timestamp()
+              AND job_type=ANY($4::text[]) FOR UPDATE""", jid, str(node_id), int(generation),
+                                   list(COMPUTE_JOB_TYPES))
+            if not row:
+                return None
+            await c.execute("""INSERT INTO ml_artifacts
+              (id,artifact_type,owner_job,storage_uri,bytes,status,reusable,expires_at,metadata)
+              VALUES($1,$2,$3,$4,$5,'ACTIVE',false,now()+interval '1 hour',$6::jsonb)""",
+                            saved["id"], UPLOAD_ARTIFACT_TYPE, jid, saved["storage_uri"],
+                            saved["bytes"], json.dumps({"sha256": saved["sha256"]}))
+    return {"artifact_id": str(saved["id"]), "sha256": saved["sha256"]}
 
 
 def validate_result(data, request, history_sha256=None, returncode=None):
@@ -416,7 +518,10 @@ async def finalize_math_job(pool, store, job_id, node_id, generation, artifact_i
             sha = sha256_hex(data)
             if sha != payload_dict(art["metadata"]).get("sha256"):
                 raise ComputeJobError("RESULT_INTEGRITY", "artifact sha256 mismatch")
-            result = validate_result(data, request)
+            manifest = history_manifest(job)
+            result = validate_result(data, request, manifest)
+            if result["status"] == "COMPLETED" and set(manifest) != set(request["symbols"]):
+                raise ComputeJobError("RESULT_INVALID", "history was not served for every symbol")
             status = "done" if result["status"] == "COMPLETED" else "failed"
             error = None if status == "done" else f"MATH_REFUSED: {result['error']}"[:4000]
             await c.execute("""UPDATE ml_artifacts SET artifact_type=$2,reusable=true,
@@ -545,7 +650,6 @@ async def execute_remote_math_job(client, job, *, python=None, workspace_root=No
 async def execute_local_math_job(pool, job, node_id, store, *, python=None, workspace_root=None,
                                  lease_seconds=120, renew_every=30, env=None):
     """DB-attached worker path (``ml_compute_worker``): same runner, direct DB."""
-    from .ml_transport import register_saved_artifact
     from .ml_worker_protocol import run_with_lease
     generation = int(job["lease_generation"])
 
@@ -560,7 +664,7 @@ async def execute_local_math_job(pool, job, node_id, store, *, python=None, work
     data, _ = await run_math_job(dict(job), fetch, lease_runner, python=python,
                                  workspace_root=workspace_root, env=env)
     saved = store.put_bytes(data)
-    registered = await register_saved_artifact(pool, job["id"], node_id, generation, saved)
+    registered = await register_result_artifact(pool, job["id"], node_id, generation, saved)
     if registered is None:
         store.delete_uri(saved["storage_uri"])
         raise RuntimeError("compute job lease lost before result upload")
