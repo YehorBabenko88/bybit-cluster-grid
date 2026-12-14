@@ -359,9 +359,11 @@ async def history_for_lease(pool, job_id, node_id, generation, symbol):
         # The job's input identity is the first served history. A retry after the
         # stored rows changed must not silently compute on different input: refuse
         # the job (typed, terminal); the operator resubmits it as a new job.
-        await _refuse_job(pool, job_id, node_id, generation,
-                          f"HISTORY_CHANGED: {symbol} history differs from the pinned "
-                          "input of this job; resubmit as a new job")
+        refused = await _refuse_job(pool, job_id, node_id, generation,
+                                    f"HISTORY_CHANGED: {symbol} history differs from the pinned "
+                                    "input of this job; resubmit as a new job")
+        if not refused:
+            return None
         raise ComputeJobError("HISTORY_CHANGED", symbol)
     return data, sha
 
@@ -403,10 +405,13 @@ async def _refuse_job(pool, job_id, node_id, generation, error):
         async with c.transaction():
             done = await c.execute("""UPDATE ml_jobs SET status='failed',finished_at=clock_timestamp(),
               lease_until=NULL,error=$4 WHERE id=$1 AND lease_owner=$2 AND lease_generation=$3
-              AND status='running' AND job_type=ANY($5::text[])""", jid, str(node_id),
+              AND status='running' AND lease_until>=clock_timestamp()
+              AND job_type=ANY($5::text[])""", jid, str(node_id),
                                    int(generation), error[:4000], list(COMPUTE_JOB_TYPES))
             if done.endswith(" 1"):
                 await c.execute("DELETE FROM ml_resource_reservations WHERE job_id=$1", jid)
+                return True
+            return False
 
 
 async def compute_lease_valid(pool, job_id, node_id, generation):
