@@ -428,3 +428,50 @@ def test_history_change_cannot_refuse_job_after_lease_expires_between_pin_and_re
             assert await g.pool.fetchval("SELECT count(*) FROM ml_resource_reservations WHERE job_id=$1",
                                          job["id"]) == before
     _run(scenario())
+
+
+def test_finalize_refuses_when_lease_expires_during_verification(tmp_path, monkeypatch):
+    """The final status write is fenced by lease expiry, not only the initial SELECT."""
+    async def scenario():
+        import hashlib
+        import time
+        import grid.compute_jobs as cj
+        from grid.compute_history import canonical_json
+        from grid.ml_worker_protocol import accept_assigned_job
+        async with Grid(tmp_path) as g:
+            g.alive = {"pc-a": dict(NODE, cpu_pct=1.0)}
+            job_id = await _submit(g)
+            await g.control_tick()
+            a = await accept_assigned_job(g.pool, "pc-a", lease_seconds=60, job_types=COMPUTE_JOB_TYPES)
+            _, sha = await cj.history_for_lease(g.pool, job_id, "pc-a", a["lease_generation"], "BTCUSDT")
+            request = cj.job_request(a)
+            valid = {"schema": "math.backtest.result.v1", "job_id": job_id, "status": "COMPLETED",
+                     "error": None, "request_sha256": hashlib.sha256(canonical_json(request)).hexdigest(),
+                     "history_sha256": {"BTCUSDT": sha}, "metrics": {}, "trades": 0,
+                     "math_version": "x", "execution_authority": False, "trading_authorized": False}
+            up = await cj.register_result_artifact(g.pool, job_id, "pc-a", a["lease_generation"],
+                                                   g.store.put_bytes(canonical_json(valid)))
+            original = cj.validate_result
+
+            def slow_validate(*args, **kwargs):
+                time.sleep(0.8)  # verification outlasts the remaining lease
+                return original(*args, **kwargs)
+
+            monkeypatch.setattr(cj, "validate_result", slow_validate)
+            await g.pool.execute("UPDATE ml_jobs SET lease_until=clock_timestamp()+interval '300 milliseconds' "
+                                 "WHERE id=$1", a["id"])
+            assert await cj.finalize_math_job(g.pool, g.store, job_id, "pc-a", a["lease_generation"],
+                                              up["artifact_id"]) is None
+            row = await g.job_row(job_id)
+            assert row["status"] == "running"  # rolled back: recovery stays with lease expiry
+            art = await g.pool.fetchrow("SELECT artifact_type FROM ml_artifacts WHERE id=$1::uuid",
+                                        up["artifact_id"])
+            assert art["artifact_type"] == cj.UPLOAD_ARTIFACT_TYPE
+            # positive control: with a live lease the same upload finalizes
+            monkeypatch.setattr(cj, "validate_result", original)
+            await g.pool.execute("UPDATE ml_jobs SET lease_until=clock_timestamp()+interval '60 seconds' "
+                                 "WHERE id=$1", a["id"])
+            final = await cj.finalize_math_job(g.pool, g.store, job_id, "pc-a", a["lease_generation"],
+                                               up["artifact_id"])
+            assert final["status"] == "done"
+    _run(scenario())

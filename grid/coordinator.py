@@ -736,7 +736,7 @@ async def upload_ml_artifact(job_id:str,request:Request,node_id:str,lease_genera
     compute=await compute_jobs.compute_lease_valid(db.pool,job_id,node_id,lease_generation)
     if not compute and not await ml_train_lease_valid(db.pool,job_id,node_id,lease_generation):
         raise HTTPException(409,"stale or non-training ML lease")
-    max_bytes=16*1024*1024 if compute else 256*1024*1024
+    max_bytes=compute_jobs.MAX_RESULT_BYTES if compute else 256*1024*1024
     declared=int(request.headers.get("content-length","0") or 0)
     if declared>max_bytes:raise HTTPException(413,"artifact too large")
     store=LocalArtifactStore(settings.ml_artifact_root)

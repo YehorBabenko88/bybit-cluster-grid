@@ -497,6 +497,24 @@ def validate_result(data, request, history_sha256=None, returncode=None):
     return result
 
 
+# One bound for a compute result: the HTTP upload route, the node runner and
+# the finalizer all refuse anything larger (no unbounded reads of result.json).
+MAX_RESULT_BYTES = 16 * 1024 * 1024
+
+
+class _LeaseExpiredAtFinalize(Exception):
+    """Internal: roll back the finalize transaction and report a stale lease."""
+
+
+def _read_result_bounded(path, limit=None):
+    limit = MAX_RESULT_BYTES if limit is None else limit
+    with open(path, "rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ComputeJobError("RESULT_INVALID", "result.json exceeds the size limit")
+    return data
+
+
 async def finalize_math_job(pool, store, job_id, node_id, generation, artifact_id):
     """Fenced finalize: verify the uploaded result and set ``done``/``failed``.
 
@@ -507,6 +525,13 @@ async def finalize_math_job(pool, store, job_id, node_id, generation, artifact_i
     jid, aid = _uuid(job_id), _uuid(artifact_id)
     if jid is None or aid is None:
         return None
+    try:
+        return await _finalize_math_job(pool, store, jid, node_id, generation, aid)
+    except _LeaseExpiredAtFinalize:
+        return None
+
+
+async def _finalize_math_job(pool, store, jid, node_id, generation, aid):
     async with pool.acquire() as c:
         async with c.transaction():
             job = await c.fetchrow("""SELECT id,payload FROM ml_jobs WHERE id=$1 AND lease_owner=$2
@@ -527,7 +552,7 @@ async def finalize_math_job(pool, store, job_id, node_id, generation, artifact_i
             if meta.get("node_id") != str(node_id) or meta.get("lease_generation") != int(generation):
                 return None
             request = job_request(job)
-            data = store.path_for_uri(art["storage_uri"]).read_bytes()
+            data = _read_result_bounded(store.path_for_uri(art["storage_uri"]))
             sha = sha256_hex(data)
             if sha != meta.get("sha256"):
                 raise ComputeJobError("RESULT_INTEGRITY", "artifact sha256 mismatch")
@@ -540,11 +565,14 @@ async def finalize_math_job(pool, store, job_id, node_id, generation, artifact_i
             await c.execute("""UPDATE ml_artifacts SET artifact_type=$2,reusable=true,
               expires_at=NULL,last_used_at=clock_timestamp() WHERE id=$1""", aid,
                             RESULT_ARTIFACT_TYPE)
+            # Re-check expiry at the write: verification can outlast the lease
+            # taken at the initial fenced SELECT. Expired -> roll back, stale.
             done = await c.execute("""UPDATE ml_jobs SET status=$4,finished_at=clock_timestamp(),
               lease_until=NULL,error=$5 WHERE id=$1 AND lease_owner=$2 AND lease_generation=$3
-              AND status='running'""", jid, str(node_id), int(generation), status, error)
+              AND status='running' AND lease_until>=clock_timestamp()""",
+                                   jid, str(node_id), int(generation), status, error)
             if not done.endswith(" 1"):
-                raise RuntimeError("lease lost during compute job finalize")
+                raise _LeaseExpiredAtFinalize()
             await c.execute("DELETE FROM ml_resource_reservations WHERE job_id=$1", jid)
     return {"job_id": str(jid), "status": status, "result_status": result["status"],
             "error": result["error"], "result_sha256": sha}
@@ -613,16 +641,19 @@ async def run_math_job(job, fetch_history, lease_runner, *, python=None, workspa
         history_dir = workdir / "history"
         history_dir.mkdir()
         hashes = {}
-        for symbol in request["symbols"]:
-            data = await fetch_history(symbol)
-            if data is None:
-                raise RuntimeError("compute job lease lost during history transfer")
-            _check_history(data, symbol, request)
-            (history_dir / f"{symbol}.json").write_bytes(data)
-            hashes[symbol] = sha256_hex(data)
         argv = math_argv(python or math_python(), workdir)
 
         async def work():
+            # History transfer runs under the same lease supervision as Math:
+            # the lease is renewed (and the work cancelled on loss) while a
+            # large multi-symbol history is fetched, not only while Math runs.
+            for symbol in request["symbols"]:
+                data = await fetch_history(symbol)
+                if data is None:
+                    raise RuntimeError("compute job lease lost during history transfer")
+                _check_history(data, symbol, request)
+                (history_dir / f"{symbol}.json").write_bytes(data)
+                hashes[symbol] = sha256_hex(data)
             return await run_supervised_process(
                 argv, timeout_seconds=timeout, ram_limit_mb=ram, poll_seconds=.2,
                 grace_seconds=5, env=dict(env if env is not None else os.environ),
@@ -632,7 +663,7 @@ async def run_math_job(job, fetch_history, lease_runner, *, python=None, workspa
         result_path = workdir / "result.json"
         if not result_path.is_file():
             raise ComputeJobError("RESULT_MISSING", f"Math exited {returncode} without result.json")
-        data = result_path.read_bytes()
+        data = _read_result_bounded(result_path)
         result = validate_result(data, request, hashes, returncode)
         return data, result
     finally:

@@ -400,3 +400,43 @@ def test_generic_workers_lease_math_compute_jobs():
     for path in ("grid/ml_compute_worker.py", "grid/ml_transport.py"):
         src = pathlib.Path(path).read_text(encoding="utf-8")
         assert "accept_assigned_job(pool,node_id,job_types=GENERIC_WORKER_JOB_TYPES)" in src, path
+
+
+def test_history_transfer_runs_under_lease_supervision(tmp_path):
+    """Every history fetch happens inside lease_runner (renewed and cancellable)."""
+    supervised = []
+    fetched = []
+
+    async def runner(work):
+        supervised.append(True)
+        try:
+            return await work()
+        finally:
+            supervised.pop()
+
+    async def fetch(symbol):
+        fetched.append((symbol, bool(supervised)))
+        return _history(symbol)
+
+    (data, result), _ = _run(tmp_path, _job(symbols=("BTCUSDT", "ETHUSDT")), lease_runner=runner, fetch=fetch)
+    assert result["status"] == "COMPLETED"
+    assert fetched == [("BTCUSDT", True), ("ETHUSDT", True)]
+
+
+def test_lease_lost_during_history_transfer_never_starts_math(tmp_path):
+    marker = tmp_path / "calls.jsonl"
+
+    async def fetch(symbol):
+        return None if symbol == "ETHUSDT" else _history(symbol)
+
+    with pytest.raises(RuntimeError, match="history transfer"):
+        _run(tmp_path, _job(symbols=("BTCUSDT", "ETHUSDT")), fetch=fetch, marker=marker)
+    assert not marker.exists()
+    assert list((tmp_path / "ws").iterdir()) == []
+
+
+def test_oversized_result_is_refused_without_an_unbounded_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(cj, "MAX_RESULT_BYTES", 64, raising=False)
+    with pytest.raises(cj.ComputeJobError) as e:
+        _run(tmp_path, _job())
+    assert e.value.code == "RESULT_INVALID"
