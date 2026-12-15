@@ -7,7 +7,9 @@ process boundary, not Math's computation.
 import asyncio
 import hashlib
 import json
+import os
 import pathlib
+import subprocess
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -124,11 +126,19 @@ def test_coordinator_mounts_compute_routes_and_branches_finalize():
 # ------------------------------------------------------------- capability
 
 def test_capability_probe_and_dispatch_filter(tmp_path, monkeypatch):
-    assert cj.probe_math_runtime(PYTHON) is False  # no Math package here
-    install_fake_math(tmp_path)
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    assert cj.probe_math_runtime(PYTHON) is True
-    monkeypatch.setattr(cj.settings, "math_python", PYTHON)
+    # A dedicated interpreter without Math, independent of whether the test
+    # environment itself has the real Math wheel installed.
+    env_dir = tmp_path / "nomath"
+    subprocess.run([PYTHON, "-m", "venv", "--without-pip", str(env_dir)], check=True)
+    bare = str(env_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    assert cj.probe_math_runtime(bare) is False  # no Math package here
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    install_fake_math(fake)
+    monkeypatch.setenv("PYTHONPATH", str(fake))
+    assert cj.probe_math_runtime(bare) is True
+    monkeypatch.setattr(cj.settings, "math_python", bare)
     status = cj.math_runtime_status()
     assert status == {"ready": True, "entry": "math_backtest", "job_types": ["math.backtest.v1"]}
     assert cj.node_has_math_runtime({"math_runtime": status})
