@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from _compute_job_support import request_body
+from _math_t_runtime_provenance import verify_runtime_pair
 from test_two_node_loss_compute_jobs_postgres import (
     Grid, NODE, _lease_and_fetch_then_expire,
 )
@@ -42,6 +43,7 @@ def _inputs():
     for exe in (math, terminan):
         assert pathlib.Path(exe).is_absolute() and pathlib.Path(exe).is_file()
     assert os.path.normcase(math) != os.path.normcase(terminan)
+    verify_runtime_pair(math, terminan, _child_env(), pathlib.Path(math).parent)
     return dsn, math, terminan
 
 def _child_env():
