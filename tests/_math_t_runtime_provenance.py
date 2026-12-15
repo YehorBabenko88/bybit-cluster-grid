@@ -33,6 +33,13 @@ for key in (str(meta[0]).replace('\\', '/'), package + '/__init__.py', package +
     got = base64.urlsafe_b64encode(hashlib.sha256(p.read_bytes()).digest()).decode().rstrip('=')
     if got != f.hash.value:
         raise SystemExit('installed RECORD hash mismatch: ' + key)
+# The tested wheel is already authorized for execution. Resolve the real
+# submodule after package initialization, not just its RECORD pathname.
+entry_spec = importlib.util.find_spec(package + '.' + entry[:-3])
+expected_entry = pathlib.Path(dist.locate_file(files[package + '/' + entry])).resolve()
+if (entry_spec is None or entry_spec.origin is None or
+        pathlib.Path(entry_spec.origin).resolve() != expected_entry):
+    raise SystemExit('entrypoint import origin does not match installed RECORD')
 print(json.dumps({'prefix': str(root), 'distribution': name, 'version': dist.version, 'origin': str(origin)}))
 '''
 
