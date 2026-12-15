@@ -21,10 +21,10 @@ def _environment(root):
     return str(python), pathlib.Path(site)
 
 
-def _record(site, name, package, entry):
+def _record(site, name, package, entry, init=b''):
     normalized = name.replace('-', '_')
     meta = normalized + '-0.0.1.dist-info'
-    data = {package + '/__init__.py': b'', package + '/' + entry: b'# synthetic test\n',
+    data = {package + '/__init__.py': init, package + '/' + entry: b'# synthetic test\n',
             meta + '/METADATA': ('Name: ' + name + '\nVersion: 0.0.1\n').encode()}
     rows = []
     for key, raw in data.items():
@@ -74,3 +74,27 @@ def test_changed_entrypoint_record_is_refused(environments):
             verify_runtime_pair(m, t, dict(os.environ), root)
     finally:
         p.write_bytes(original)
+
+
+@pytest.mark.parametrize('which', ['math', 'terminan'])
+def test_entrypoint_import_redirect_is_refused(environments, tmp_path, which):
+    root, m, ms, t, ts = environments
+    site, name, package, entry, python = (
+        (ms, 'math-sdk', 'math_backtest', '__main__.py', m) if which == 'math' else
+        (ts, 'unified-terminan', 'terminan', 'server.py', t))
+    external = tmp_path / 'redirected'
+    external.mkdir()
+    (external / entry).write_text('# alternate entrypoint\n', encoding='utf-8')
+    # The installed __init__ and listed entrypoint have valid RECORD hashes,
+    # but Python resolves the actual entrypoint elsewhere after initialization.
+    init = ('__path__.insert(0, ' + repr(str(external)) + ')\n').encode()
+    _record(site, name, package, entry, init=init)
+    try:
+        resolved = subprocess.check_output([python, '-I', '-c',
+            'import importlib.util,sys; print(importlib.util.find_spec(sys.argv[1]).origin)',
+            package + '.' + entry[:-3]], text=True).strip()
+        assert pathlib.Path(resolved).resolve() == (external / entry).resolve()
+        with pytest.raises(AssertionError, match='entrypoint import origin does not match installed RECORD'):
+            verify_runtime_pair(m, t, dict(os.environ), root)
+    finally:
+        _record(site, name, package, entry)
