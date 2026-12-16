@@ -58,18 +58,24 @@ jobs:
       - name: Install declared math-sdk dependency from the pinned Math commit
         run: |
           test "$(git -C upstream/math rev-parse HEAD)" = "$MATH_SOURCE_SHA"
+          export SOURCE_DATE_EPOCH=315532800
           python -m pip wheel --no-deps -w "$RUNNER_TEMP/math-wheel" ./upstream/math
+          test "$(git rev-parse HEAD)" = "$EXPECTED_GRID_SHA"
+          python -m pip wheel --no-deps -w "$RUNNER_TEMP/grid-wheel" .
           python - <<'PY'
-          import hashlib,json,os,pathlib,subprocess
-          root=pathlib.Path('upstream/math')
-          wheel_dir=pathlib.Path(os.environ['RUNNER_TEMP'])/'math-wheel'
-          wheel=wheel_dir/'math_sdk-0.1.1.dev41-py3-none-any.whl'
-          def git(arg):return subprocess.check_output(['git','-C',str(root),'rev-parse',arg],text=True).strip()
-          head=git('HEAD')
-          assert head==os.environ['MATH_SOURCE_SHA'], 'MATH_SOURCE_SHA_MISMATCH'
-          assert wheel.is_file() and wheel.stat().st_size>0, 'MATH_WHEEL_MISSING'
-          receipt=dict(schema='grid.mission3.math-wheel.v1',head=head,tree=git('HEAD^{tree}'),filename=wheel.name,bytes=wheel.stat().st_size,sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(),run=os.environ['GITHUB_RUN_ID'],attempt=os.environ['GITHUB_RUN_ATTEMPT'],job=os.environ['GITHUB_JOB'])
-          (wheel_dir/'math-wheel-receipt.json').write_text(json.dumps(receipt,sort_keys=True)+'\n',encoding='utf-8')
+          import hashlib,importlib.metadata,json,os,pathlib,platform,subprocess,sys,tomllib
+          def record(owner,root,expected,filename):
+              wheel_dir=pathlib.Path(os.environ['RUNNER_TEMP'])/(owner+'-wheel')
+              wheel=wheel_dir/filename
+              def git(arg):return subprocess.check_output(['git','-C',str(root),'rev-parse',arg],text=True).strip()
+              head=git('HEAD')
+              assert head==expected, 'SOURCE_SHA_MISMATCH:'+owner
+              assert wheel.is_file() and wheel.stat().st_size>0, 'WHEEL_MISSING:'+owner
+              raw=(root/'pyproject.toml').read_bytes()
+              receipt=dict(schema='grid.mission3.'+owner+'-wheel.v1',head=head,tree=git('HEAD^{tree}'),filename=wheel.name,bytes=wheel.stat().st_size,sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(),run=os.environ['GITHUB_RUN_ID'],attempt=os.environ['GITHUB_RUN_ATTEMPT'],job=os.environ['GITHUB_JOB'],runner_os=os.environ['RUNNER_OS'],platform=platform.platform(),python=sys.version,pip=importlib.metadata.version('pip'),source_date_epoch=os.environ['SOURCE_DATE_EPOCH'],pyproject_sha256=hashlib.sha256(raw).hexdigest(),build_requires=tomllib.loads(raw.decode('utf-8'))['build-system']['requires'],scope='SDK_BUILD_BYTES_ONLY')
+              (wheel_dir/(owner+'-wheel-receipt.json')).write_text(json.dumps(receipt,sort_keys=True)+'\n',encoding='utf-8')
+          record('math',pathlib.Path('upstream/math'),os.environ['MATH_SOURCE_SHA'],'math_sdk-0.1.1.dev41-py3-none-any.whl')
+          record('grid',pathlib.Path('.'),os.environ['EXPECTED_GRID_SHA'],'market_data-0.1.0-py3-none-any.whl')
           PY
           python -m pip install --no-deps "$RUNNER_TEMP"/math-wheel/math_sdk-0.1.1.dev41-py3-none-any.whl
           cd "$RUNNER_TEMP" && python -I -c "import importlib.metadata as m,market_math,sysconfig,pathlib;assert m.version('math-sdk')=='0.1.1.dev41';assert pathlib.Path(market_math.__file__).resolve().is_relative_to(pathlib.Path(sysconfig.get_path('purelib')).resolve())"
@@ -89,21 +95,25 @@ jobs:
       - name: Full suite with real disposable database
         id: tests
         run: python -m pytest -q --ignore=upstream --junitxml=mission3-tests.xml
-      - name: Verify preserved Math wheel bytes
+      - name: Verify preserved Math and Grid wheel bytes
         if: always()
         shell: python
         run: |
           import hashlib,json,os,pathlib,subprocess
-          root=pathlib.Path('upstream/math')
-          wheel_dir=pathlib.Path(os.environ['RUNNER_TEMP'])/'math-wheel'
-          receipt=json.loads((wheel_dir/'math-wheel-receipt.json').read_text(encoding='utf-8'))
-          wheel=wheel_dir/'math_sdk-0.1.1.dev41-py3-none-any.whl'
-          def git(arg):return subprocess.check_output(['git','-C',str(root),'rev-parse',arg],text=True).strip()
-          assert receipt['schema']=='grid.mission3.math-wheel.v1'
-          assert receipt['head']==git('HEAD')==os.environ['MATH_SOURCE_SHA'], 'MATH_SOURCE_SHA_MISMATCH'
-          assert receipt['tree']==git('HEAD^{tree}'), 'MATH_SOURCE_TREE_MISMATCH'
-          assert (receipt['run'],receipt['attempt'],receipt['job'])==(os.environ['GITHUB_RUN_ID'],os.environ['GITHUB_RUN_ATTEMPT'],os.environ['GITHUB_JOB']), 'MATH_WHEEL_RUN_MISMATCH'
-          assert receipt['filename']==wheel.name and receipt['bytes']==wheel.stat().st_size and receipt['sha256']==hashlib.sha256(wheel.read_bytes()).hexdigest(), 'MATH_WHEEL_DIGEST_MISMATCH'
+          def verify(owner,root,expected,filename):
+              wheel_dir=pathlib.Path(os.environ['RUNNER_TEMP'])/(owner+'-wheel')
+              receipt=json.loads((wheel_dir/(owner+'-wheel-receipt.json')).read_text(encoding='utf-8'))
+              wheel=wheel_dir/filename
+              def git(arg):return subprocess.check_output(['git','-C',str(root),'rev-parse',arg],text=True).strip()
+              assert receipt['schema']=='grid.mission3.'+owner+'-wheel.v1'
+              assert receipt['head']==git('HEAD')==expected, 'SOURCE_SHA_MISMATCH:'+owner
+              assert receipt['tree']==git('HEAD^{tree}'), 'SOURCE_TREE_MISMATCH:'+owner
+              assert (receipt['run'],receipt['attempt'],receipt['job'])==(os.environ['GITHUB_RUN_ID'],os.environ['GITHUB_RUN_ATTEMPT'],os.environ['GITHUB_JOB']), 'WHEEL_RUN_MISMATCH:'+owner
+              assert receipt['runner_os']==os.environ['RUNNER_OS']=='Linux' and receipt['source_date_epoch']=='315532800', 'BUILD_PROFILE_MISMATCH:'+owner
+              assert receipt['pyproject_sha256']==hashlib.sha256((root/'pyproject.toml').read_bytes()).hexdigest(), 'BUILD_INPUT_MISMATCH:'+owner
+              assert receipt['filename']==wheel.name and receipt['bytes']==wheel.stat().st_size and receipt['sha256']==hashlib.sha256(wheel.read_bytes()).hexdigest(), 'WHEEL_DIGEST_MISMATCH:'+owner
+          verify('math',pathlib.Path('upstream/math'),os.environ['MATH_SOURCE_SHA'],'math_sdk-0.1.1.dev41-py3-none-any.whl')
+          verify('grid',pathlib.Path('.'),os.environ['EXPECTED_GRID_SHA'],'market_data-0.1.0-py3-none-any.whl')
       - name: Record exact source evidence
         if: always()
         shell: python
@@ -134,6 +144,14 @@ jobs:
           path: |
             ${{ runner.temp }}/math-wheel/math_sdk-0.1.1.dev41-py3-none-any.whl
             ${{ runner.temp }}/math-wheel/math-wheel-receipt.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mission3-grid-wheel-${{ env.EXPECTED_GRID_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/grid-wheel/market_data-0.1.0-py3-none-any.whl
+            ${{ runner.temp }}/grid-wheel/grid-wheel-receipt.json
           if-no-files-found: error
   windows-contracts:
     runs-on: windows-latest
