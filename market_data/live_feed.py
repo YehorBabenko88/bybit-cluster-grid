@@ -233,7 +233,7 @@ class LiveHub:
         return True
 
     def invalidate(self, symbol, epoch):
-        if type(epoch) is not int or epoch <= 0 or self.ws_url is not None:
+        if self.ws_url is not None:
             return False
         if ((symbol not in self._ready and symbol not in self._trade_only) or
                 self._epochs.get(symbol) != epoch):
@@ -244,7 +244,7 @@ class LiveHub:
         return True
 
     def publish(self, symbol, epoch, event):
-        if type(epoch) is not int or epoch <= 0 or self.ws_url is not None:
+        if self.ws_url is not None:
             return False
         if self._epochs.get(symbol) != epoch:
             return False
