@@ -127,6 +127,8 @@ class LiveHub:
         self._clients = set()
         self._epochs = {}
         self._ready = set()
+        self._trade_only = set()
+        self._capture_tasks = {}
 
     def subscribe(self, symbols):
         symbols = tuple(dict.fromkeys(symbols))
@@ -141,6 +143,9 @@ class LiveHub:
             self.subscribers.setdefault(symbol, set()).add(sub)
             if symbol in self._ready:
                 sub.offer({"type": "ready", "symbol": symbol})
+            elif symbol in self._trade_only:
+                sub.offer({"type": "gap", "symbol": symbol, "stream": "orderbook",
+                           "reason": "collector_trade_only"})
             else:
                 for stream in ("trades", "orderbook"):
                     sub.offer({"type": "gap", "symbol": symbol, "stream": stream,
@@ -172,25 +177,89 @@ class LiveHub:
             return False
         if symbol not in self._epochs and len(self._epochs) >= self.max_symbols:
             raise OverflowError("collector epoch inventory limit")
-        if symbol in self._ready:
+        if symbol in self._ready or symbol in self._trade_only:
             self._gap(symbol, "collector_epoch_changed")
+        self._trade_only.discard(symbol)
         self._epochs[symbol] = epoch
         self._ready.add(symbol)
         self._emit(symbol, {"type": "ready", "symbol": symbol})
         return True
 
     def invalidate(self, symbol, epoch):
-        if symbol not in self._ready or self._epochs.get(symbol) != epoch:
+        if ((symbol not in self._ready and symbol not in self._trade_only) or
+                self._epochs.get(symbol) != epoch):
             return False
-        self._ready.remove(symbol)
+        self._ready.discard(symbol)
+        self._trade_only.discard(symbol)
         self._gap(symbol, "collector_unavailable")
         return True
 
     def publish(self, symbol, epoch, event):
-        if symbol not in self._ready or self._epochs.get(symbol) != epoch:
+        if self._epochs.get(symbol) != epoch:
+            return False
+        if symbol not in self._ready and (symbol not in self._trade_only or
+                type(event) is not dict or event.get("type") != "trade"):
             return False
         if (type(event) is not dict or event.get("symbol") != symbol or
                 event.get("type") not in ("trade", "book")):
             raise ValueError("invalid collector event")
         self._emit(symbol, event)
         return True
+
+    async def run_trade_capture(self, collector, *, epoch):
+        """Own one already-configured bounded PublicTradeCollector in this loop.
+
+        Explicit capture entrypoint, not a worker/coordinator production cutover.
+        No second connector or execution writer. L2 is explicitly unavailable;
+        do not emit the legacy both-topics ready event for a trade-only ACK.
+        """
+        from market_data.collector import PublicTradeCollector
+
+        if type(collector) is not PublicTradeCollector:
+            raise TypeError("canonical collector required")
+        symbol = collector.symbol
+        if type(epoch) is not int or epoch <= self._epochs.get(symbol, 0):
+            raise ValueError("stale collector epoch")
+        if (symbol in self._capture_tasks or symbol in self._ready or
+                symbol in self._trade_only):
+            raise RuntimeError("collector already owned")
+        if collector.on_subscription_ready is not None or collector.on_validated_observation is not None:
+            raise ValueError("collector observer already configured")
+        if symbol not in self._epochs and len(self._epochs) >= self.max_symbols:
+            raise OverflowError("collector epoch inventory limit")
+        self._epochs[symbol] = epoch
+        self._capture_tasks[symbol] = asyncio.current_task()
+        ack = False
+
+        async def ready(name, receipt):
+            nonlocal ack
+            if (name != symbol or receipt.get("symbol") != symbol or
+                    receipt.get("readiness_scope") != "SUBSCRIPTION_ACK_CAPTURED_NOT_MARKET_COVERAGE"):
+                raise ValueError("collector ACK required")
+            ack = True
+            self._trade_only.add(symbol)
+            self._emit(symbol, {"type": "gap", "symbol": symbol,
+                                "stream": "orderbook", "reason": "collector_trade_only"})
+
+        async def observe(trades, reference, validation_sha256):
+            if not ack or not reference.metadata_sha256 or not validation_sha256:
+                raise ValueError("validated collector observation required")
+            for trade in trades:
+                if trade.symbol != symbol:
+                    raise ValueError("collector symbol mismatch")
+                if not self.publish(symbol, epoch, {
+                    "type": "trade", "symbol": symbol, "id": trade.trade_id,
+                    "t": trade.ts_ms, "p": str(trade.price), "v": str(trade.qty),
+                    "side": trade.side,
+                }):
+                    raise RuntimeError("collector epoch no longer current")
+
+        collector.on_subscription_ready = ready
+        collector.on_validated_observation = observe
+        try:
+            return await collector.run()
+        finally:
+            self.invalidate(symbol, epoch)
+            self._capture_tasks.pop(symbol, None)
+            collector.on_subscription_ready = None
+            collector.on_validated_observation = None
