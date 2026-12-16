@@ -173,7 +173,7 @@ class LiveHub:
     def activate(self, symbol, epoch):
         if type(symbol) is not str or not symbol or type(epoch) is not int or epoch <= 0:
             raise ValueError("invalid collector epoch")
-        if epoch <= self._epochs.get(symbol, 0):
+        if symbol in self._capture_tasks or epoch <= self._epochs.get(symbol, 0):
             return False
         if symbol not in self._epochs and len(self._epochs) >= self.max_symbols:
             raise OverflowError("collector epoch inventory limit")

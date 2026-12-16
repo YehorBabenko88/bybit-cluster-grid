@@ -39,6 +39,8 @@ class Wire:
         self.frames = asyncio.Queue()
         self.sent = asyncio.Event()
         self.closed = asyncio.Event()
+        self.third_read = asyncio.Event()
+        self.read_count = 0
 
     async def __aenter__(self):
         return self
@@ -51,6 +53,9 @@ class Wire:
         self.sent.set()
 
     async def recv(self):
+        self.read_count += 1
+        if self.read_count == 3:
+            self.third_read.set()
         return json.dumps(await self.frames.get())
 
 
@@ -99,7 +104,9 @@ def test_actual_collector_to_passive_subscribers(monkeypatch, fail):
                 assert (await take(a))["type"] == "gap"
                 assert (await take(b))["type"] == "gap"
             else:
-                assert (await take(a))["id"] == (await take(b))["id"] == "first"
+                await asyncio.wait_for(wire.third_read.wait(), 2)
+                assert not a.queue.empty() and not b.queue.empty(), "COLLECTOR_PUBLICATION_MISSING"
+                assert a.queue.get_nowait()["id"] == b.queue.get_nowait()["id"] == "first"
                 assert sink.kinds[:3] == ["frame", "frame", "validated"]
                 await hub.unsubscribe(a)
                 await hub.unsubscribe(b)
