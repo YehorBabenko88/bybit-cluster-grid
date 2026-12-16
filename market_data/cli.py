@@ -8,11 +8,20 @@ import os
 async def _capture(args):
     from .capture_store import CaptureStore
     from .collector import PublicTradeCollector
+    live_port = getattr(args, 'live_port', None)
+    if live_port is not None:
+        from .live_gateway import validate_live_listener
+        token = os.environ.get('MARKET_DATA_LIVE_TOKEN', '')
+        validate_live_listener(live_port, token)
     sink = await CaptureStore.open(os.environ['MARKET_DATA_INGEST_DSN'],
                                    expected_database=args.database)
     try:
-        return await PublicTradeCollector(sink, symbol=args.symbol,
-            source_revision=args.source_revision, max_frames=args.max_frames).run()
+        collector = PublicTradeCollector(sink, symbol=args.symbol,
+            source_revision=args.source_revision, max_frames=args.max_frames)
+        if live_port is not None:
+            from .live_gateway import run_capture_with_live
+            return await run_capture_with_live(collector, port=live_port, token=token)
+        return await collector.run()
     finally:
         await sink.close()
 
@@ -48,6 +57,7 @@ def main(argv=None, *, startup_admission=None):
     capture.add_argument('--database', required=True)
     capture.add_argument('--source-revision', required=True)
     capture.add_argument('--max-frames', type=int, choices=range(1, 5), default=4)
+    capture.add_argument('--live-port', type=int, help='optional authorized loopback live route for this bounded capture')
     backfill = commands.add_parser('backfill', help='bounded public REST history into prepared dedicated schema')
     backfill.add_argument('--symbols', required=True)
     backfill.add_argument('--database', required=True)
