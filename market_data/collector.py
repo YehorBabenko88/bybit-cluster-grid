@@ -37,7 +37,8 @@ class _AdmittedCaptureSink:
 class PublicTradeCollector:
     def __init__(self, sink, *, symbol, source_revision, connector=public_connection,
                  clock_ms=lambda: time.time_ns() // 1_000_000, max_frames=4, persist_timeout=20,
-                 on_execution=None,on_subscription_ready=None,startup_admission=None):
+                 on_execution=None,on_subscription_ready=None,startup_admission=None,
+                 on_validated_observation=None):
         if type(symbol) is not str or re.fullmatch('[A-Z0-9]{2,30}', symbol) is None:
             raise ValueError('invalid capture instrument')
         if type(max_frames) is not int or not 1 <= max_frames <= 4:
@@ -49,6 +50,9 @@ class PublicTradeCollector:
             raise ValueError("execution consumer must be callable")
         if on_subscription_ready is not None and not callable(on_subscription_ready):
             raise ValueError("subscription readiness callback must be callable")
+        if on_validated_observation is not None and not callable(on_validated_observation):
+            raise ValueError('validated observation consumer must be callable')
+        self.on_validated_observation=on_validated_observation
         self.startup_admission=startup_admission;self._identity=None
         self.on_subscription_ready=on_subscription_ready
         self.source_revision=source_revision
@@ -171,6 +175,15 @@ class PublicTradeCollector:
                             except Exception:
                                 raise RawCaptureError('EXECUTION_COMMIT_OUTCOME_UNKNOWN') from None
                             self._acknowledged[key]=identity['content_sha256']
+                    # Read-only observation consumers cannot replace the execution
+                    # writer or its acknowledgement. Publish only after capture
+                    # validation and any configured execution acknowledgements.
+                    if self.on_validated_observation is not None:
+                        self._current()
+                        await self._persist(self.on_validated_observation(
+                            tuple(trades), reference,
+                            self.recorder.metrics()['last_observation_readback_sha256']))
+                        self._current()
                     accepted += len(trades)
                 await self._persist(self.recorder.disconnect('normal_stop'))
         except asyncio.CancelledError:

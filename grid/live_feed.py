@@ -1,29 +1,18 @@
-"""Live Bybit trades and order book relayed to other modules.
+"""Passive downstream relay for collector-owned live trades and order book.
 
-Grid is the only module connected to Bybit. Terminan's MetaScalp companion
-needs tick-level trades and a sequence-checked order book for the symbols
-on screen, so Grid subscribes on demand and relays them over the
-``/market/v1/live`` WebSocket.
-
-One upstream connection per symbol is shared by all clients watching it and
-closed when the last client leaves. Events sent to clients (JSON):
-
-- ``{"type":"ready","symbol":S}`` once Bybit acknowledged both topics;
-- ``{"type":"trade","symbol":S,"id":..,"t":ms,"p":"..","v":"..","side":"Buy"|"Sell"}``;
-- ``{"type":"book","symbol":S,"t":ms,"u":..,"seq":..,"bids":[[p,q],..],"asks":[..]}``:
-  the full validated top of book after each update, at most every
-  ``book_interval`` seconds per symbol;
-- ``{"type":"gap","symbol":S,"stream":"trades"|"orderbook","reason":..}``
-  whenever continuity is lost (reconnect, sequence break, slow client).
-
-After a gap the client must discard derived state for that stream.
+The production relay never connects to Bybit; a literal loopback-only
+compatibility mode retains the existing socket regression contract. Readiness follows an admitted collector
+epoch, not the presence of UI subscribers. The collector adapter is responsible
+for authentication, durable raw capture, decoding and validation.
 """
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import time
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -127,37 +116,101 @@ class Subscriber:
 
 
 class LiveHub:
-    def __init__(self, ws_url, *, connect=None, book_interval=0.1, max_symbols=60):
+    """Passive, process-local relay; only a collector adapter may call producer methods.
+
+    The adapter must independently verify assignment, epoch, both subscription
+    acknowledgements and durable raw/validation receipts before activation or
+    publication. This class does not authenticate producers or own their lifecycle.
+    An epoch is a strictly increasing positive integer for each managed symbol.
+    """
+    def __init__(self, ws_url=None, *, connect=None, book_interval=0.1,
+                 max_symbols=60, max_clients=64):
+        # Preserve the existing real-socket loopback compatibility contract.
+        # Production is passive only: no exchange URL, DNS name or proxy.
+        if ws_url is not None:
+            parsed = urlsplit(ws_url)
+            if (parsed.scheme != 'ws' or parsed.username or parsed.password or
+                    not parsed.hostname or not ipaddress.ip_address(parsed.hostname).is_loopback or
+                    parsed.port is None or parsed.query or parsed.fragment):
+                raise ValueError('only literal loopback websocket compatibility is supported')
+            if connect is not None:
+                raise ValueError('custom connector is not supported in loopback compatibility mode')
+        elif connect is not None:
+            raise ValueError('passive relay cannot dial')
         self.ws_url = ws_url
-        self.connect = connect
         self.book_interval = book_interval
-        self.max_symbols = max_symbols
-        self.subscribers = {}   # symbol -> set[Subscriber]
         self.tasks = {}
+        self._closing = {}
+        if type(max_symbols) is not int or not 1 <= max_symbols <= 60:
+            raise ValueError("invalid live symbol limit")
+        if type(max_clients) is not int or not 1 <= max_clients <= 64:
+            raise ValueError("invalid live client limit")
+        self.max_symbols = max_symbols
+        self.max_clients = max_clients
+        self.subscribers = {}
+        self._clients = set()
+        self._epochs = {}
+        self._ready = set()
+        self._trade_only = set()
+        self._capture_tasks = {}
 
     def subscribe(self, symbols):
         symbols = tuple(dict.fromkeys(symbols))
-        if len(set(self.subscribers) | set(symbols)) > self.max_symbols:
-            raise OverflowError("live symbol limit reached")
+        if not symbols:
+            raise ValueError("live symbols required")
+        if (len(self._clients) >= self.max_clients or
+                len(set(self.subscribers) | set(symbols)) > self.max_symbols):
+            raise OverflowError("live admission limit reached")
         sub = Subscriber(symbols)
+        self._clients.add(sub)
         for symbol in symbols:
             self.subscribers.setdefault(symbol, set()).add(sub)
-            if symbol not in self.tasks:
-                self.tasks[symbol] = asyncio.create_task(self._symbol_loop(symbol))
+            if self.ws_url is not None:
+                if symbol not in self.tasks and symbol not in self._closing:
+                    self.tasks[symbol] = asyncio.create_task(self._loopback_symbol_loop(symbol))
+                continue
+            if symbol in self._ready:
+                sub.offer({"type": "ready", "symbol": symbol})
+            elif symbol in self._trade_only:
+                sub.offer({"type": "gap", "symbol": symbol, "stream": "orderbook",
+                           "reason": "collector_trade_only"})
+            else:
+                for stream in ("trades", "orderbook"):
+                    sub.offer({"type": "gap", "symbol": symbol, "stream": stream,
+                               "reason": "collector_unavailable"})
         return sub
 
     async def unsubscribe(self, sub):
+        self._clients.discard(sub)
         stopped = []
         for symbol in sub.symbols:
-            watchers = self.subscribers.get(symbol, set())
-            watchers.discard(sub)
-            if not watchers:
-                self.subscribers.pop(symbol, None)
-                task = self.tasks.pop(symbol, None)
-                if task:
-                    task.cancel()
-                    stopped.append(task)
-        await asyncio.gather(*stopped, return_exceptions=True)
+            watchers = self.subscribers.get(symbol)
+            if watchers is not None:
+                watchers.discard(sub)
+                if not watchers:
+                    self.subscribers.pop(symbol, None)
+                    if self.ws_url is not None and symbol in self.tasks:
+                        task = self.tasks.pop(symbol)
+                        self._closing[symbol] = task
+                        task.cancel()
+                        stopped.append((symbol, task))
+        for symbol, task in stopped:
+            try:
+                await asyncio.shield(asyncio.gather(task, return_exceptions=True))
+            finally:
+                # A cancelled unsubscribe must not allow overlap. The task
+                # callback, not the subscriber, owns the close/restart fence.
+                if task.done():
+                    self._finish_loopback_close(symbol, task)
+                else:
+                    task.add_done_callback(lambda t, s=symbol: self._finish_loopback_close(s, t))
+
+    def _finish_loopback_close(self, symbol, task):
+        if self._closing.get(symbol) is not task:
+            return
+        self._closing.pop(symbol)
+        if self.subscribers.get(symbol) and symbol not in self.tasks:
+            self.tasks[symbol] = asyncio.create_task(self._loopback_symbol_loop(symbol))
 
     def _emit(self, symbol, event):
         for sub in tuple(self.subscribers.get(symbol, ())):
@@ -165,18 +218,119 @@ class LiveHub:
 
     def _gap(self, symbol, reason, streams=("trades", "orderbook")):
         for stream in streams:
-            self._emit(symbol, {"type": "gap", "symbol": symbol, "stream": stream, "reason": reason})
+            self._emit(symbol, {"type": "gap", "symbol": symbol,
+                                "stream": stream, "reason": reason})
 
-    async def _symbol_loop(self, symbol):
+    def activate(self, symbol, epoch):
+        if type(symbol) is not str or not symbol or type(epoch) is not int or epoch <= 0:
+            raise ValueError("invalid collector epoch")
+        if self.ws_url is not None or symbol in self._capture_tasks or epoch <= self._epochs.get(symbol, 0):
+            return False
+        if symbol not in self._epochs and len(self._epochs) >= self.max_symbols:
+            raise OverflowError("collector epoch inventory limit")
+        if symbol in self._ready or symbol in self._trade_only:
+            self._gap(symbol, "collector_epoch_changed")
+        self._trade_only.discard(symbol)
+        self._epochs[symbol] = epoch
+        self._ready.add(symbol)
+        self._emit(symbol, {"type": "ready", "symbol": symbol})
+        return True
+
+    def invalidate(self, symbol, epoch):
+        if type(epoch) is not int or epoch <= 0 or self.ws_url is not None:
+            return False
+        if ((symbol not in self._ready and symbol not in self._trade_only) or
+                self._epochs.get(symbol) != epoch):
+            return False
+        self._ready.discard(symbol)
+        self._trade_only.discard(symbol)
+        self._gap(symbol, "collector_unavailable")
+        return True
+
+    def publish(self, symbol, epoch, event):
+        if type(epoch) is not int or epoch <= 0 or self.ws_url is not None:
+            return False
+        if self._epochs.get(symbol) != epoch:
+            return False
+        if symbol not in self._ready and (symbol not in self._trade_only or
+                type(event) is not dict or event.get("type") != "trade"):
+            return False
+        if (type(event) is not dict or event.get("symbol") != symbol or
+                event.get("type") not in ("trade", "book")):
+            raise ValueError("invalid collector event")
+        self._emit(symbol, event)
+        return True
+
+    async def run_trade_capture(self, collector, *, epoch):
+        """Own one already-configured bounded PublicTradeCollector in this loop.
+
+        Explicit capture entrypoint, not a worker/coordinator production cutover.
+        No second connector or execution writer. L2 is explicitly unavailable;
+        do not emit the legacy both-topics ready event for a trade-only ACK.
+        """
+        from market_data.collector import PublicTradeCollector
+
+        if self.ws_url is not None:
+            raise RuntimeError('loopback compatibility cannot own a collector')
+        if type(collector) is not PublicTradeCollector:
+            raise TypeError("canonical collector required")
+        symbol = collector.symbol
+        if type(epoch) is not int or epoch <= self._epochs.get(symbol, 0):
+            raise ValueError("stale collector epoch")
+        if (symbol in self._capture_tasks or symbol in self._ready or
+                symbol in self._trade_only):
+            raise RuntimeError("collector already owned")
+        if collector.on_subscription_ready is not None or collector.on_validated_observation is not None:
+            raise ValueError("collector observer already configured")
+        if symbol not in self._epochs and len(self._epochs) >= self.max_symbols:
+            raise OverflowError("collector epoch inventory limit")
+        self._epochs[symbol] = epoch
+        self._capture_tasks[symbol] = asyncio.current_task()
+        ack = False
+
+        async def ready(name, receipt):
+            nonlocal ack
+            if (name != symbol or receipt.get("symbol") != symbol or
+                    receipt.get("readiness_scope") != "SUBSCRIPTION_ACK_CAPTURED_NOT_MARKET_COVERAGE"):
+                raise ValueError("collector ACK required")
+            ack = True
+            self._trade_only.add(symbol)
+            self._emit(symbol, {"type": "gap", "symbol": symbol,
+                                "stream": "orderbook", "reason": "collector_trade_only"})
+
+        async def observe(trades, reference, validation_sha256):
+            if not ack or not reference.metadata_sha256 or not validation_sha256:
+                raise ValueError("validated collector observation required")
+            for trade in trades:
+                if trade.symbol != symbol:
+                    raise ValueError("collector symbol mismatch")
+                if not self.publish(symbol, epoch, {
+                    "type": "trade", "symbol": symbol, "id": trade.trade_id,
+                    "t": trade.ts_ms, "p": str(trade.price), "v": str(trade.qty),
+                    "side": trade.side,
+                }):
+                    raise RuntimeError("collector epoch no longer current")
+
+        collector.on_subscription_ready = ready
+        collector.on_validated_observation = observe
+        try:
+            return await collector.run()
+        finally:
+            self.invalidate(symbol, epoch)
+            self._capture_tasks.pop(symbol, None)
+            collector.on_subscription_ready = None
+            collector.on_validated_observation = None
+
+    async def _loopback_symbol_loop(self, symbol):
+        # Only the existing literal-loopback compatibility transport. No
+        # provider URL can be supplied and proxying is disabled.
+        import websockets
         delay = 1
-        connect = self.connect
-        if connect is None:
-            import websockets
-            connect = lambda url: websockets.connect(url, ping_interval=20, ping_timeout=20,
-                                                     max_queue=10000, close_timeout=5)
         while True:
             try:
-                async with connect(self.ws_url) as ws:
+                async with websockets.connect(self.ws_url, ping_interval=20,
+                        ping_timeout=20, max_queue=10000, close_timeout=5,
+                        proxy=None) as ws:
                     await self._stream(ws, symbol)
                     reason = "upstream_closed"
                 delay = 1
@@ -184,7 +338,7 @@ class LiveHub:
                 raise
             except Exception as exc:
                 reason = type(exc).__name__
-                log.warning("live feed %s failed: %s", symbol, reason)
+                log.warning("loopback live feed %s failed: %s", symbol, reason)
             self._gap(symbol, reason)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
@@ -214,6 +368,8 @@ class LiveHub:
                     if not acked:
                         acked = True
                         self._emit(symbol, {"type": "ready", "symbol": symbol})
+                    continue
+                if not acked:
                     continue
                 topic = message.get("topic", "")
                 if topic.startswith("publicTrade."):
