@@ -126,3 +126,60 @@ def test_actual_collector_to_passive_subscribers(monkeypatch, fail):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(scenario())
+
+def test_actual_collector_to_authenticated_loopback_websocket(monkeypatch):
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+    from market_data.live_gateway import live_listener
+
+    monkeypatch.delenv("UNIFIED_MODULE_ID", raising=False)
+
+    async def scenario():
+        hub = LiveHub()
+        sink, wire = Sink(), Wire()
+        dials = []
+        token = "b"*64
+
+        async def upstream(url):
+            dials.append(url)
+            return wire
+
+        collector = PublicTradeCollector(sink, symbol=S, source_revision="a"*40,
+                                         connector=upstream, max_frames=3,
+                                         clock_ms=lambda: 1700000000000)
+        async with live_listener(hub, S, token, 0) as listener:
+            port = listener.sockets[0].getsockname()[1]
+            url = f"ws://127.0.0.1:{port}/market/v1/live?symbols={S}"
+            async with connect(url, proxy=None) as denied:
+                with pytest.raises(ConnectionClosed) as exc:
+                    await asyncio.wait_for(denied.recv(), 2)
+                assert exc.value.rcvd.code == 4401
+            assert not hub.subscribers and not dials
+            task = asyncio.create_task(hub.run_trade_capture(collector, epoch=1))
+            try:
+                await asyncio.wait_for(wire.sent.wait(), 2)
+                async with connect(url, additional_headers={"x-grid-token": token}, proxy=None) as a:
+                    async def event(ws):
+                        return json.loads(await asyncio.wait_for(ws.recv(), 2))
+                    assert (await event(a))["reason"] == "collector_unavailable"
+                    assert (await event(a))["reason"] == "collector_unavailable"
+                    wire.frames.put_nowait({"op": "subscribe", "success": True})
+                    assert (await event(a))["reason"] == "collector_trade_only"
+                    async with connect(url, additional_headers={"x-grid-token": token}, proxy=None) as b:
+                        assert (await event(b))["reason"] == "collector_trade_only"
+                        wire.frames.put_nowait(trade("first"))
+                        assert (await event(a))["id"] == (await event(b))["id"] == "first"
+                assert not wire.closed.is_set()
+                async with connect(url, additional_headers={"x-grid-token": token}, proxy=None) as c:
+                    assert (await event(c))["reason"] == "collector_trade_only"
+                    wire.frames.put_nowait(trade("second"))
+                    assert (await event(c))["id"] == "second"
+                    await task
+                    assert (await event(c))["type"] == "gap"
+                assert len(dials) == 1
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
