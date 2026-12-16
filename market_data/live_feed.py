@@ -159,7 +159,7 @@ class LiveHub:
         if not symbols:
             raise ValueError("live symbols required")
         if (len(self._clients) >= self.max_clients or
-                len(set(self.subscribers) | set(symbols)) > self.max_symbols):
+                len(set(self.subscribers) | set(symbols) | set(self._closing)) > self.max_symbols):
             raise OverflowError("live admission limit reached")
         sub = Subscriber(symbols)
         self._clients.add(sub)
@@ -192,18 +192,14 @@ class LiveHub:
                     if self.ws_url is not None and symbol in self.tasks:
                         task = self.tasks.pop(symbol)
                         self._closing[symbol] = task
+                        # Install every completion callback before any await:
+                        # cancellation of a multi-symbol unsubscribe must not
+                        # strand the close fence for the remaining symbols.
+                        task.add_done_callback(lambda t, s=symbol: self._finish_loopback_close(s, t))
                         task.cancel()
-                        stopped.append((symbol, task))
-        for symbol, task in stopped:
-            try:
-                await asyncio.shield(asyncio.gather(task, return_exceptions=True))
-            finally:
-                # A cancelled unsubscribe must not allow overlap. The task
-                # callback, not the subscriber, owns the close/restart fence.
-                if task.done():
-                    self._finish_loopback_close(symbol, task)
-                else:
-                    task.add_done_callback(lambda t, s=symbol: self._finish_loopback_close(s, t))
+                        stopped.append(task)
+        if stopped:
+            await asyncio.shield(asyncio.gather(*stopped, return_exceptions=True))
 
     def _finish_loopback_close(self, symbol, task):
         if self._closing.get(symbol) is not task:
