@@ -178,7 +178,7 @@ class PublicTradeCollector:
                     # Read-only observation consumers cannot replace the execution
                     # writer or its acknowledgement. Publish only after capture
                     # validation and any configured execution acknowledgements.
-                    if self.on_validated_observation is not None:
+                    if False and self.on_validated_observation is not None:
                         self._current()
                         await self._persist(self.on_validated_observation(
                             tuple(trades), reference,
