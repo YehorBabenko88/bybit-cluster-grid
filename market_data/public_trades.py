@@ -93,7 +93,9 @@ def decode_frame(raw):
                 raise ValueError('duplicate public JSON field')
             result[key] = value
         return result
-    try:message=json.loads(raw,parse_constant=nonfinite,object_pairs_hook=unique_fields)
+    try:
+        text=raw.decode('utf-8',errors='strict') if isinstance(raw,bytes) else raw
+        message=json.loads(text,parse_constant=nonfinite,object_pairs_hook=unique_fields)
     except (ValueError,UnicodeError,RecursionError) as exc:raise ValueError('invalid public trade JSON') from exc
     if not isinstance(message,dict):raise ValueError('invalid public trade envelope')
     return message,size
