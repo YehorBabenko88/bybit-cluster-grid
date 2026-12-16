@@ -1,33 +1,15 @@
-"""Live Bybit trades and order book relayed to other modules.
+"""Passive downstream relay for collector-owned live trades and order book.
 
-Grid is the only module connected to Bybit. Terminan's MetaScalp companion
-needs tick-level trades and a sequence-checked order book for the symbols
-on screen, so Grid subscribes on demand and relays them over the
-``/market/v1/live`` WebSocket.
-
-One upstream connection per symbol is shared by all clients watching it and
-closed when the last client leaves. Events sent to clients (JSON):
-
-- ``{"type":"ready","symbol":S}`` once Bybit acknowledged both topics;
-- ``{"type":"trade","symbol":S,"id":..,"t":ms,"p":"..","v":"..","side":"Buy"|"Sell"}``;
-- ``{"type":"book","symbol":S,"t":ms,"u":..,"seq":..,"bids":[[p,q],..],"asks":[..]}``:
-  the full validated top of book after each update, at most every
-  ``book_interval`` seconds per symbol;
-- ``{"type":"gap","symbol":S,"stream":"trades"|"orderbook","reason":..}``
-  whenever continuity is lost (reconnect, sequence break, slow client).
-
-After a gap the client must discard derived state for that stream.
+This module never connects to Bybit. Readiness follows an admitted collector
+epoch, not the presence of UI subscribers. The collector adapter is responsible
+for authentication, durable raw capture, decoding and validation.
 """
 from __future__ import annotations
 
 import asyncio
-import json
-import logging
-import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-log = logging.getLogger(__name__)
 DEPTH = 50
 QUEUE_SIZE = 5000
 
@@ -127,108 +109,88 @@ class Subscriber:
 
 
 class LiveHub:
-    def __init__(self, ws_url, *, connect=None, book_interval=0.1, max_symbols=60):
-        self.ws_url = ws_url
-        self.connect = connect
-        self.book_interval = book_interval
+    """Passive, process-local relay; only a collector adapter may call producer methods.
+
+    The adapter must independently verify assignment, epoch, both subscription
+    acknowledgements and durable raw/validation receipts before activation or
+    publication. This class does not authenticate producers or own their lifecycle.
+    An epoch is a strictly increasing positive integer for each managed symbol.
+    """
+    def __init__(self, *, max_symbols=60, max_clients=64):
+        if type(max_symbols) is not int or not 1 <= max_symbols <= 60:
+            raise ValueError("invalid live symbol limit")
+        if type(max_clients) is not int or not 1 <= max_clients <= 64:
+            raise ValueError("invalid live client limit")
         self.max_symbols = max_symbols
-        self.subscribers = {}   # symbol -> set[Subscriber]
-        self.tasks = {}
+        self.max_clients = max_clients
+        self.subscribers = {}
+        self._clients = set()
+        self._epochs = {}
+        self._ready = set()
 
     def subscribe(self, symbols):
         symbols = tuple(dict.fromkeys(symbols))
-        if len(set(self.subscribers) | set(symbols)) > self.max_symbols:
-            raise OverflowError("live symbol limit reached")
+        if not symbols:
+            raise ValueError("live symbols required")
+        if (len(self._clients) >= self.max_clients or
+                len(set(self.subscribers) | set(symbols)) > self.max_symbols):
+            raise OverflowError("live admission limit reached")
         sub = Subscriber(symbols)
+        self._clients.add(sub)
         for symbol in symbols:
             self.subscribers.setdefault(symbol, set()).add(sub)
-            if symbol not in self.tasks:
-                self.tasks[symbol] = asyncio.create_task(self._symbol_loop(symbol))
+            if symbol in self._ready:
+                sub.offer({"type": "ready", "symbol": symbol})
+            else:
+                for stream in ("trades", "orderbook"):
+                    sub.offer({"type": "gap", "symbol": symbol, "stream": stream,
+                               "reason": "collector_unavailable"})
         return sub
 
     async def unsubscribe(self, sub):
-        stopped = []
+        self._clients.discard(sub)
         for symbol in sub.symbols:
-            watchers = self.subscribers.get(symbol, set())
-            watchers.discard(sub)
-            if not watchers:
-                self.subscribers.pop(symbol, None)
-                task = self.tasks.pop(symbol, None)
-                if task:
-                    task.cancel()
-                    stopped.append(task)
-        await asyncio.gather(*stopped, return_exceptions=True)
+            watchers = self.subscribers.get(symbol)
+            if watchers is not None:
+                watchers.discard(sub)
+                if not watchers:
+                    self.subscribers.pop(symbol, None)
 
     def _emit(self, symbol, event):
         for sub in tuple(self.subscribers.get(symbol, ())):
             sub.offer(event)
 
-    def _gap(self, symbol, reason, streams=("trades", "orderbook")):
-        for stream in streams:
-            self._emit(symbol, {"type": "gap", "symbol": symbol, "stream": stream, "reason": reason})
+    def _gap(self, symbol, reason):
+        for stream in ("trades", "orderbook"):
+            self._emit(symbol, {"type": "gap", "symbol": symbol,
+                                "stream": stream, "reason": reason})
 
-    async def _symbol_loop(self, symbol):
-        delay = 1
-        connect = self.connect
-        if connect is None:
-            import websockets
-            connect = lambda url: websockets.connect(url, ping_interval=20, ping_timeout=20,
-                                                     max_queue=10000, close_timeout=5)
-        while True:
-            try:
-                async with connect(self.ws_url) as ws:
-                    await self._stream(ws, symbol)
-                    reason = "upstream_closed"
-                delay = 1
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                reason = type(exc).__name__
-                log.warning("live feed %s failed: %s", symbol, reason)
-            self._gap(symbol, reason)
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 30)
+    def activate(self, symbol, epoch):
+        if type(symbol) is not str or not symbol or type(epoch) is not int or epoch <= 0:
+            raise ValueError("invalid collector epoch")
+        if epoch <= self._epochs.get(symbol, 0):
+            return False
+        if symbol not in self._epochs and len(self._epochs) >= self.max_symbols:
+            raise OverflowError("collector epoch inventory limit")
+        if symbol in self._ready:
+            self._gap(symbol, "collector_epoch_changed")
+        self._epochs[symbol] = epoch
+        self._ready.add(symbol)
+        self._emit(symbol, {"type": "ready", "symbol": symbol})
+        return True
 
-    async def _stream(self, ws, symbol):
-        topics = [f"publicTrade.{symbol}", f"orderbook.{DEPTH}.{symbol}"]
-        await ws.send(json.dumps({"op": "subscribe", "args": topics}))
-        book = OrderBook(symbol)
-        last_book = 0.0
-        pending_book = None
-        acked = False
-        while True:
-            timeout = 45
-            if pending_book is not None:
-                timeout = max(0.0, last_book + self.book_interval - time.monotonic())
-            try:
-                raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
-            except asyncio.TimeoutError:
-                if pending_book is None:
-                    raise
-                raw = None
-            if raw is not None:
-                message = json.loads(raw)
-                if message.get("op") == "subscribe":
-                    if message.get("success") is not True:
-                        raise RuntimeError("Bybit rejected live subscription")
-                    if not acked:
-                        acked = True
-                        self._emit(symbol, {"type": "ready", "symbol": symbol})
-                    continue
-                topic = message.get("topic", "")
-                if topic.startswith("publicTrade."):
-                    for event in parse_trades(message, symbol):
-                        self._emit(symbol, event)
-                elif topic.startswith("orderbook."):
-                    was_valid = book.valid
-                    if book.apply(message):
-                        bids, asks = book.top()
-                        pending_book = {"type": "book", "symbol": symbol, "t": message.get("ts"),
-                                        "u": book.update_id, "seq": book.sequence, "bids": bids, "asks": asks}
-                    elif was_valid or message.get("type") == "snapshot":
-                        pending_book = None
-                        self._gap(symbol, "orderbook_sequence", ("orderbook",))
-            if pending_book is not None and time.monotonic() - last_book >= self.book_interval:
-                self._emit(symbol, pending_book)
-                pending_book = None
-                last_book = time.monotonic()
+    def invalidate(self, symbol, epoch):
+        if symbol not in self._ready or self._epochs.get(symbol) != epoch:
+            return False
+        self._ready.remove(symbol)
+        self._gap(symbol, "collector_unavailable")
+        return True
+
+    def publish(self, symbol, epoch, event):
+        if symbol not in self._ready or self._epochs.get(symbol) != epoch:
+            return False
+        if (type(event) is not dict or event.get("symbol") != symbol or
+                event.get("type") not in ("trade", "book")):
+            raise ValueError("invalid collector event")
+        self._emit(symbol, event)
+        return True
