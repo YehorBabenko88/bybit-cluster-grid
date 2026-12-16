@@ -22,6 +22,7 @@ def validate_live_listener(port, token):
 @asynccontextmanager
 async def live_listener(hub, symbol, token, port):
     from websockets.asyncio.server import serve
+    from websockets.exceptions import ConnectionClosed
     # Port zero is accepted here only for an OS-assigned local socket;
     # the CLI requires a known nonzero port.
     validate_live_listener(port or 1, token)
@@ -58,6 +59,8 @@ async def live_listener(hub, symbol, token, port):
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()
+        except ConnectionClosed:
+            pass
         except (ConnectionError, TimeoutError):
             await ws.close(code=1013)
         finally:
