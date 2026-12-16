@@ -187,8 +187,6 @@ class LiveHub:
         return True
 
     def publish(self, symbol, epoch, event):
-        if symbol not in self._ready or self._epochs.get(symbol) != epoch:
-            return False
         if (type(event) is not dict or event.get("symbol") != symbol or
                 event.get("type") not in ("trade", "book")):
             raise ValueError("invalid collector event")
