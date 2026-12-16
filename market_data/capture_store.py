@@ -75,12 +75,19 @@ class CaptureStore:
         """Check local metadata links in the existing writer transaction."""
         async def linked(digest):
             cursor = await self._connection.execute(
-                'SELECT observation_bytes FROM market_data_capture_v2 '
+                'SELECT observation_bytes,payload_bytes FROM market_data_capture_v2 '
                 'WHERE observation_sha256=%s', (digest,))
             row = await cursor.fetchone()
             if row is None or sha256(row[0]).hexdigest() != digest:
                 raise ValueError('capture metadata link missing or corrupt')
             value = decode_observation(row[0])
+            payload = row[1]
+            if payload is not None and type(payload) is not bytes:
+                raise ValueError('capture linked payload type mismatch')
+            payload_sha = None if payload is None else sha256(payload).hexdigest()
+            if (payload_sha != value['payload_sha256'] or
+                    len(payload or b'') != int(value['payload_bytes'])):
+                raise ValueError('capture linked payload integrity failure')
             for key in ('instrument', 'source_kind', 'endpoint', 'producer_source_revision'):
                 if value[key] != observation[key]:
                     raise ValueError('capture metadata scope mismatch')

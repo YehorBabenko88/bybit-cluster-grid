@@ -121,3 +121,31 @@ def test_bad_links_never_insert(case):
             await put(store, bad)
         assert conn.rows == before and conn.inserts == inserts and conn.closed
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('case', ['changed-predecessor-payload', 'missing-predecessor-payload',
+    'changed-linked-frame', 'unexpected-control-payload'])
+def test_corrupt_linked_payload_never_inserts(case):
+    async def scenario():
+        conn = Connection(); store = CaptureStore(conn)
+        a = record(1); await put(store, a)
+        if case == 'changed-predecessor-payload':
+            conn.rows[digest(a)] = (a[0], b'[]')
+            bad = record(2, previous=digest(a))
+        elif case == 'missing-predecessor-payload':
+            conn.rows[digest(a)] = (a[0], None)
+            bad = record(2, previous=digest(a))
+        else:
+            b = record(2, previous=digest(a), frame=digest(a), kind='validated')
+            await put(store, b)
+            if case == 'changed-linked-frame':
+                conn.rows[digest(a)] = (a[0], b'[]')
+                bad = record(3, previous=digest(b), frame=digest(a), kind='validated')
+            else:
+                conn.rows[digest(b)] = (b[0], b'')
+                bad = record(3, previous=digest(b))
+        before = dict(conn.rows); inserts = conn.inserts
+        with pytest.raises(ValueError, match='capture linked payload'):
+            await put(store, bad)
+        assert conn.rows == before and conn.inserts == inserts and conn.closed
+    asyncio.run(scenario())
