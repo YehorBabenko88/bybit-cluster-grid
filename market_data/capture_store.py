@@ -71,6 +71,44 @@ class CaptureStore:
             await connection.close()
             raise
 
+    async def _require_live_chain(self, observation):
+        """Check local metadata links in the existing writer transaction."""
+        async def linked(digest):
+            cursor = await self._connection.execute(
+                'SELECT observation_bytes FROM market_data_capture_v2 '
+                'WHERE observation_sha256=%s', (digest,))
+            row = await cursor.fetchone()
+            if row is None or sha256(row[0]).hexdigest() != digest:
+                raise ValueError('capture metadata link missing or corrupt')
+            value = decode_observation(row[0])
+            for key in ('instrument', 'source_kind', 'endpoint', 'producer_source_revision'):
+                if value[key] != observation[key]:
+                    raise ValueError('capture metadata scope mismatch')
+            return value
+
+        index = int(observation['observation_index'])
+        previous = observation['previous_metadata_sha256']
+        if previous is None:
+            if index != 1:
+                raise ValueError('capture predecessor required')
+        else:
+            prior = await linked(previous)
+            if index == 1:
+                if (prior['connection_id'] == observation['connection_id'] or
+                        prior['kind'] != 'disconnect'):
+                    raise ValueError('capture connection rollover mismatch')
+            elif (prior['connection_id'] != observation['connection_id'] or
+                    int(prior['observation_index']) != index - 1 or
+                    prior['kind'] == 'disconnect'):
+                raise ValueError('capture predecessor mismatch')
+        frame = observation['frame_metadata_sha256']
+        if frame is not None:
+            value = await linked(frame)
+            if (value['kind'] != 'frame' or
+                    value['connection_id'] != observation['connection_id'] or
+                    int(value['observation_index']) >= index):
+                raise ValueError('capture frame reference mismatch')
+
     async def store_capture(self, *, observation_bytes, payload_bytes):
         observation = decode_observation(observation_bytes)
         if observation['source_kind']=='ARCHIVE':raise ValueError('archive requires atomic event/checkpoint transaction')
@@ -87,6 +125,7 @@ class CaptureStore:
             self._require_idle(self._connection)
             try:
                 async with self._connection.transaction():
+                    await self._require_live_chain(observation)
                     await self._connection.execute(
                         'INSERT INTO market_data_capture_v2 VALUES (%s,%s,%s,%s,%s) '
                         'ON CONFLICT(observation_sha256) DO NOTHING',
