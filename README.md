@@ -26,3 +26,4 @@ Never commit .env, Telegram tokens or generated DB/grid passwords. Bootstrap gen
 ## Data model
 `candles_1m`: OHLC, aggressive buy/sell volume, delta, trade count, POC.
 `footprint_1m`: one row per symbol/minute/price tick with buy/sell volume, delta and counts.
+`derivatives_metrics`: mark/index price, open interest and funding per symbol/timestamp; premium index and long/short ratio in `extra`. Downloaded from Bybit history by `grid/derivatives_backfill.py`, run by the archive service; read by `/market/v1/derivatives` and by `grid/compute_history.py` for Math compute jobs.
