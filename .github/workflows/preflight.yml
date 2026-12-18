@@ -36,11 +36,13 @@ jobs:
       GRID_SHARED_TOKEN: test-token
       POSTGRES_DSN: postgresql://grid:grid@127.0.0.1:5432/grid
       UNIFIED_SOURCE_ROOT: ${{ github.workspace }}/upstream/unified-system
+      # Same Math commit as Mission3: Grid's market-data declares math-sdk and
+      # both require Python 3.13.
+      MATH_SOURCE_SHA: de428f5583a5277db226ccbdc7c5ccf71dca46b6
     strategy:
       matrix:
         python-version:
-          - "3.11"
-          - "3.12"
+          - "3.13"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -56,8 +58,20 @@ jobs:
         run: python -m pip install --upgrade pip
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: YehorBabenko88/math
+          ref: ${{ env.MATH_SOURCE_SHA }}
+          path: upstream/math
+          persist-credentials: false
+      - name: Install math-sdk from the pinned Math commit
+        run: |
+          test "$(git -C upstream/math rev-parse HEAD)" = "$MATH_SOURCE_SHA"
+          python -m pip wheel --no-deps -w "$RUNNER_TEMP/math-wheel" ./upstream/math
+          python -m pip install --no-deps "$RUNNER_TEMP"/math-wheel/math_sdk-0.1.1.dev41-py3-none-any.whl
+          cd "$RUNNER_TEMP" && python -I -c "import importlib.metadata as m,market_math;assert m.version('math-sdk')=='0.1.1.dev41'"
       - name: Install test dependencies
-        run: pip install pytest
+        run: pip install pytest pytest-asyncio asyncpg
       - name: Compile
         run: python -m compileall -q grid tests run_worker.py run_coordinator.py
       - name: Import smoke test
