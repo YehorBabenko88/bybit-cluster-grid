@@ -20,8 +20,6 @@ def bound(monkeypatch,tmp_path):
  admission=SimpleNamespace(require_current=lambda:state['live'],source_scope=scope,git_executable=str(git),git_sha256=hashlib.sha256(git.read_bytes()).hexdigest())
  for key,value in zip(c._OWNED_MODULE_ENV,('grid','1.2.3','test-release','a'*64,head)):monkeypatch.setenv(key,value)
  monkeypatch.setattr(c,'_MODULE_SOURCE_ROOT',root);monkeypatch.setattr(c,'_owned_module_binding',None)
- # State proxies attributes through _state, not its instance __dict__.
- # Restore the mapping itself so pytest 9.2 cannot undo the same proxy twice.
  monkeypatch.setitem(c.app.state._state,'owned_source_admission',None)
  monkeypatch.setattr(c,'settings',SimpleNamespace(grid_coordination_mode='legacy'));monkeypatch.setattr(c,'control_leader',None)
  queries=[]
@@ -60,7 +58,7 @@ def test_revocation_before_next_git_and_final_binding_blocks(bound,monkeypatch):
  with patch.object(subprocess,'Popen',side_effect=revoke):
   assert c._owned_source_is_clean(head,startup_admission=admission) is False
  assert len(commands)==1
- state['live']=True;monkeypatch.setattr(c.app.state,'owned_source_admission',admission)
+ state['live']=True;monkeypatch.setitem(c.app.state._state,'owned_source_admission',admission)
  def source(*args,**kwargs):state['live']=False;return True
  monkeypatch.setattr(c,'_owned_source_is_clean',source)
  with pytest.raises(RuntimeError,match='Owned module'):
@@ -68,7 +66,7 @@ def test_revocation_before_next_git_and_final_binding_blocks(bound,monkeypatch):
  assert c._owned_module_binding is None
 
 def test_revoked_live_health_does_not_probe_database(bound,monkeypatch):
- c,_,_,admission,state,_,queries=bound;monkeypatch.setattr(c.app.state,'owned_source_admission',admission)
+ c,_,_,admission,state,_,queries=bound;monkeypatch.setitem(c.app.state._state,'owned_source_admission',admission)
  async def scenario():
   await c._initialize_owned_module_health();state['live']=False
   async with httpx.AsyncClient(transport=httpx.ASGITransport(app=c.app),base_url='http://model') as client:
@@ -78,7 +76,7 @@ def test_revoked_live_health_does_not_probe_database(bound,monkeypatch):
 
 @pytest.mark.parametrize('when',['removed','during-query'])
 def test_bound_admission_cannot_disappear_or_be_revoked_during_health(bound,monkeypatch,when):
- c,_,_,admission,state,_,queries=bound;monkeypatch.setattr(c.app.state,'owned_source_admission',admission)
+ c,_,_,admission,state,_,queries=bound;monkeypatch.setitem(c.app.state._state,'owned_source_admission',admission)
  async def scenario():
   await c._initialize_owned_module_health()
   if when=='removed':c.app.state.owned_source_admission=None

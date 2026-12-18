@@ -28,16 +28,17 @@ git('init');git('config','core.autocrlf','false');git('config','core.hooksPath',
 git('add','.');git('-c','user.name=CI Fixture','-c','user.email=ci@example.invalid','commit','-m','Synthetic native preflight source fixture')
 package=root/'package';(package/'modules').mkdir(parents=True)
 modules={}
-for name in ('unified-system','grid','strattester','math','meta_analyse','terminan'):
+# Four receiving modules (unified-system MODULE_IDS); no retired donor module.
+for name in ('unified_system','market_data','math','terminan'):
     path=package/'modules'/(name+'.zip')
     # The preflight validates descriptor closure and hashes, NOT Git bundle
     # materialization. This labelled test payload must never be activated.
     with zipfile.ZipFile(path,'w') as archive:archive.writestr('source.bundle',b'SYNTHETIC_PREFLIGHT_HASH_FIXTURE_NOT_A_DEPLOYABLE_BUNDLE')
     modules[name]=dict(version='1.0.0',commit='a'*40,tree='b'*40,api_major=1,dependencies={},artifact=dict(path='modules/'+name+'.zip',sha256=hashlib.sha256(path.read_bytes()).hexdigest(),bytes=path.stat().st_size),provenance=dict(repository='synthetic-fixture/'+name,run_id='123',attempt=1,workflow_sha='a'*40))
-manifest=dict(schema='unified.release.v3',release_id='synthetic-preflight-only',sequence=1,publisher_sha256=a.publisher,modules=modules,execution_authority=False,trading_authorized=False)
+manifest=dict(schema='unified.release.v4',release_id='synthetic-preflight-only',sequence=1,publisher_sha256=a.publisher,modules=modules,execution_authority=False,trading_authorized=False)
 def canonical(value):return (json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
 valid=canonical(manifest);(package/'release.json').write_bytes(valid);(root/'valid-manifest.json').write_bytes(valid)
-missing=json.loads(valid);del missing['modules']['meta_analyse'];(root/'missing-module.json').write_bytes(canonical(missing))
+missing=json.loads(valid);del missing['modules']['math'];(root/'missing-module.json').write_bytes(canonical(missing))
 bad_schema=json.loads(valid);bad_schema['schema']='unified.release.v99';(root/'wrong-schema.json').write_bytes(canonical(bad_schema))
 (root/'noncanonical.json').write_bytes(b' '+valid)
 marker=root/'UNTRUSTED_CODE_EXECUTED'

@@ -22,6 +22,8 @@ def read_snapshot(result, symbol, limit, before_ms, reader):
                 raise ValueError('unsupported snapshot')
             if any(type(r[k]) is not int for k in ('start_ms','end_ms','ingestion_ms','source_event_start_ms','source_event_end_ms')):
                 raise ValueError('invalid snapshot times')
+            if not 0 <= r['start_ms'] < before_ms:
+                raise ValueError('snapshot outside requested cut')
             if r['start_ms'] % 60000 or r['end_ms'] != r['start_ms']+59999 or not r['start_ms'] <= r['source_event_start_ms'] <= r['source_event_end_ms'] <= r['end_ms'] < r['ingestion_ms']:
                 raise ValueError('invalid snapshot bounds')
             if digest({k:v for k,v in r.items() if k!='dataset_fingerprint'})!=r.get('dataset_fingerprint') or r.get('symbol')!=symbol:

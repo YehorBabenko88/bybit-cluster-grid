@@ -19,8 +19,8 @@ def test_missing_or_revoked_admission_blocks_before_claim():
 
 def admitted_fixture(tmp_path):
  import copy
- source=tmp_path/'source';(source/'strattester/engine').mkdir(parents=True)
- worker=source/'strattester/engine/grid_data_first_worker.py';worker.write_bytes(b'# source-only fixture\n')
+ source=tmp_path/'source';(source/'grid').mkdir(parents=True)
+ worker=source/'grid/data_first_worker.py';worker.write_bytes(b'# source-only fixture\n')
  python=tmp_path/'python.exe';python.write_bytes(b'inert fixture binary')
  bootstrap=tmp_path/'owned_python.py';bootstrap.write_bytes(b'# inert pinned bootstrap\n')
  workspace=tmp_path/'work';workspace.mkdir()
@@ -203,9 +203,9 @@ def test_actual_owned_windows_child_tree_is_joined_on_cancellation(tmp_path,monk
  from tests.test_data_first_jobs import request
  async def run():
   admission,workspace=admitted_fixture(tmp_path);base=admission.process_spec;spec=base();source=Path(spec['source_root'])
-  worker=source/'strattester/engine/grid_data_first_worker.py'
+  worker=source/'grid/data_first_worker.py'
   worker.write_text("import json,os,pathlib,subprocess,sys,time\nmsg=json.loads(sys.stdin.buffer.readline())\nchild=subprocess.Popen([sys.executable,'-I','-S','-B','-c','import time;time.sleep(60)'])\npathlib.Path('owned-child.json').write_text(json.dumps({'pid':child.pid,'parent':os.getpid()}))\ntime.sleep(60)\n")
-  bootstrap=Path(spec['bootstrap']);bootstrap.write_text("import pathlib,runpy,sys\nroot=pathlib.Path(__file__).parent/'source'\nrunpy.run_path(str(root/'strattester/engine/grid_data_first_worker.py'),run_name='__main__')\n")
+  bootstrap=Path(spec['bootstrap']);bootstrap.write_text("import pathlib,runpy,sys\nroot=pathlib.Path(__file__).parent/'source'\nrunpy.run_path(str(root/'grid/data_first_worker.py'),run_name='__main__')\n")
   python=Path(sys.executable).resolve();spec.update(python=str(python),python_sha256=hashlib.sha256(python.read_bytes()).hexdigest(),bootstrap_sha256=hashlib.sha256(bootstrap.read_bytes()).hexdigest(),worker_sha256=hashlib.sha256(worker.read_bytes()).hexdigest(),system_root=str(Path(os.environ['SystemRoot']).resolve()),timeout_seconds=10,ram_limit_mb=256)
   admission.process_spec=lambda:dict(spec)
   actual=module.asyncio.create_subprocess_exec;spawned=[]

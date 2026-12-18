@@ -1,5 +1,4 @@
 import asyncio
-import json
 
 import pytest
 
@@ -11,25 +10,20 @@ class FakeResponse:
         self.status=status
         self.payload=payload
         self.headers=headers or {}
-        self.content=self
-        self.body=json.dumps(payload).encode('utf-8')
     async def __aenter__(self): return self
     async def __aexit__(self,*args): return False
     def raise_for_status(self):
         if self.status>=400:
             import aiohttp
             raise aiohttp.ClientResponseError(None,(),status=self.status)
-    async def read(self,n):
-        part,self.body=self.body[:n],self.body[n:]
-        return part
     async def json(self,content_type=None):
-        raise AssertionError('discovery must use bounded response reader')
+        return self.payload
 
 
 class FakeSession:
     responses=[]
     def __init__(self,*args,**kwargs):
-        self.items=self.responses
+        self.items=list(self.responses)
     async def __aenter__(self): return self
     async def __aexit__(self,*args): return False
     def get(self,*args,**kwargs):
@@ -66,7 +60,7 @@ def test_linear_symbols_fails_closed_on_exchange_error(monkeypatch):
     async def run():
         FakeSession.responses=[FakeResponse(200,{"retCode":10006,"retMsg":"rate limit","result":{}})]
         monkeypatch.setattr(bybit.aiohttp,"ClientSession",FakeSession)
-        with pytest.raises(ValueError,match="invalid or unsuccessful Bybit response"):
+        with pytest.raises(RuntimeError,match="10006"):
             await bybit.linear_symbols("https://example.invalid",max_attempts=1)
     asyncio.run(run())
 

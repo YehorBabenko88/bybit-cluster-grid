@@ -154,6 +154,8 @@ async def begin_unified_rollout(pool,manifest_bytes,signature,*,publisher_pin,ve
     from unified_system.release_manifest import parse_manifest
     if verify_signature(manifest_bytes,signature,publisher_pin) is not True:raise ValueError('publisher signature required')
     m=parse_manifest(manifest_bytes,expected_publisher=publisher_pin)
+    from .update_manager import require_receiving_roster
+    require_receiving_roster(m['modules'])
     nodes=list(node_ids)
     if (not 2<=len(nodes)<=6 or len(set(nodes))!=len(nodes) or canary_node not in nodes or
         any(type(n) is not str or not re.fullmatch('[a-zA-Z0-9_-]{1,80}',n) or n.upper() in ('LS5','PC4','ADMINIT') for n in nodes)):raise ValueError('ephemeral rollout roster')

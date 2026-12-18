@@ -1,5 +1,5 @@
 from datetime import datetime,timezone
-import hashlib
+import math
 
 def normalize_archive_trade(row):
     """Normalize common Bybit public-trade archive columns without inventing missing fields."""
@@ -12,18 +12,25 @@ def normalize_archive_trade(row):
     side=str(lower.get("side") or lower.get("taker_side") or "").capitalize()
     if side not in ("Buy","Sell"):raise ValueError("archive trade missing taker side")
     price=float(lower.get("price"));size=float(lower.get("size") or lower.get("qty") or lower.get("quantity"))
-    trade_id=str(lower.get("trade_id") or lower.get("execid") or lower.get("id") or
-                 hashlib.sha256(f"{x}:{price}:{size}:{side}".encode()).hexdigest())
+    if not math.isfinite(price) or price <= 0 or not math.isfinite(size) or size <= 0:
+        raise ValueError("invalid archive trade price or volume")
+    trade_id=str(lower.get("trade_id") or lower.get("execid") or lower.get("id") or "").strip()
+    if not trade_id:
+        raise ValueError("archive trade missing source ID")
     return {"ts":datetime.fromtimestamp(x,timezone.utc),"price":price,"size":size,
             "side":side,"trade_id":trade_id}
 
 def aggregate_minute(symbol,trades,tick_size):
+    if not math.isfinite(float(tick_size)) or float(tick_size) <= 0:
+        raise ValueError("invalid tick size")
     buckets={}
     for t in trades:
         ts=t["ts"].replace(second=0,microsecond=0)
         b=buckets.setdefault(ts,{"prices":{},"open":t["price"],"high":t["price"],"low":t["price"],
           "close":t["price"],"buy_volume":0.0,"sell_volume":0.0,"trade_count":0})
         p=float(t["price"]);q=float(t["size"]);side=t["side"]
+        if not math.isfinite(p) or p <= 0 or not math.isfinite(q) or q <= 0 or side not in ("Buy","Sell"):
+            raise ValueError("invalid archive trade domain")
         b["high"]=max(b["high"],p);b["low"]=min(b["low"],p);b["close"]=p;b["trade_count"]+=1
         if side=="Buy":b["buy_volume"]+=q
         else:b["sell_volume"]+=q

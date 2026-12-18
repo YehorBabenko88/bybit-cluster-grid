@@ -71,12 +71,12 @@ try {$verifiedManifestSha=([BitConverter]::ToString($sha.ComputeHash($manifestBy
 # Raw script path: no -c, -m, PATH interpreter, package initializer or ambient
 # bytecode may execute before the pinned helper establishes its source fence.
 $output=@(& $Python -I -S -B $preflight --source-root $UnifiedRoot --source-head $UnifiedSourceHead --source-tree $UnifiedSourceTree --source-guard-sha256 $SourceGuardSha256 --git-executable $GitExecutable --git-sha256 $GitSha256 --package-root $PackageRoot --publisher-sha256 $PublisherSha256 --cache-root $CacheRoot)
-if ($LASTEXITCODE -ne 0 -or $output.Count -ne 1 -or ([string]$output[0]).Length -gt 16384) {throw 'Isolated six-module preflight rejected'}
+if ($LASTEXITCODE -ne 0 -or $output.Count -ne 1 -or ([string]$output[0]).Length -gt 16384) {throw 'Isolated four-module preflight rejected'}
 $result=([string]$output[0]) | ConvertFrom-Json
 $keys=@('schema','mode','signature','modules','manifest_sha256','release_id','source_head','source_tree','services','physical','execution_authority','trading_authorized','physical_deployment_allowed')
 if (@(Compare-Object (@($result.PSObject.Properties.Name) | Sort-Object) ($keys | Sort-Object) -CaseSensitive).Count -ne 0) {throw 'Preflight result schema mismatch'}
 if ($result.schema -cne 'unified.package-preflight.v1' -or $result.mode -cne 'PREPARE_ONLY' -or $result.signature -cne 'EXTERNAL_CMS_REQUIRED' -or $result.services -cne 'NOT_INSTALLED' -or $result.physical -cne 'NOT_AUTHORIZED') {throw 'Preflight outcome mismatch'}
-if (($result.modules -isnot [int] -and $result.modules -isnot [long]) -or $result.modules -ne 6 -or $result.manifest_sha256 -cne $verifiedManifestSha -or $result.source_head -cne $UnifiedSourceHead -or $result.source_tree -cne $UnifiedSourceTree) {throw 'Preflight verified-byte/source/roster binding mismatch'}
+if (($result.modules -isnot [int] -and $result.modules -isnot [long]) -or $result.modules -ne 4 -or $result.manifest_sha256 -cne $verifiedManifestSha -or $result.source_head -cne $UnifiedSourceHead -or $result.source_tree -cne $UnifiedSourceTree) {throw 'Preflight verified-byte/source/roster binding mismatch'}
 foreach($flag in @('execution_authority','trading_authorized','physical_deployment_allowed')) {
  if ($result.$flag -isnot [bool] -or $result.$flag) {throw 'Preflight cannot grant execution authority'}
 }

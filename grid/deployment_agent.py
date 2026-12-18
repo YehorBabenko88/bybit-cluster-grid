@@ -139,6 +139,7 @@ class DeploymentAgent:
         if type(signature) is not bytes or not 0<len(signature)<=262144:raise ValueError('signature bounds')
         if self.verify_signature(manifest_bytes,signature,self.publisher_pin) is not True:raise ValueError('CMS signature rejected')
         m=parse_manifest(manifest_bytes,expected_publisher=self.publisher_pin)
+        updates.require_receiving_roster(m['modules'])
         digest=hashlib.sha256(manifest_bytes).hexdigest();version=m['release_id']
         with _lock(self.root):
             self._authorize()
@@ -177,7 +178,7 @@ class DeploymentAgent:
                 self._require_permit(permit);updates.switch_current(self.root,version)
                 self._require_permit(permit);self.runtime.start_release(m,target)
                 health=self.runtime.health_release(version)
-                if health!=dict(release_id=version,release_sha256=digest,ready=True,modules={k:dict(version=v['version'],ready=True) for k,v in m['modules'].items()}):raise ValueError('release-aware six-module health failed')
+                if health!=dict(release_id=version,release_sha256=digest,ready=True,modules={k:dict(version=v['version'],ready=True) for k,v in m['modules'].items()}):raise ValueError('release-aware module health failed')
                 self._require_permit(permit)
                 updates.clear_pending(self.root);state['status']='healthy';self._save(state)
                 return dict(status='healthy',release_sha256=digest,physical_acceptance='NOT_RUN')
@@ -258,6 +259,7 @@ def fetch_github_release(agent,*,repository,release_id,transport=_github_bytes):
     raw=transport(base+'release.json',1048576);signature=transport(base+'release.p7s',262144)
     if agent.verify_signature(raw,signature,agent.publisher_pin) is not True:raise ValueError('untrusted GitHub release signature')
     m=parse_manifest(raw,expected_publisher=agent.publisher_pin)
+    updates.require_receiving_roster(m['modules'])
     if m['release_id']!=release_id:raise ValueError('release tag/content mismatch')
     downloads=agent.root/'downloads';downloads.mkdir(parents=True,exist_ok=True);artifacts={}
     for name,x in m['modules'].items():

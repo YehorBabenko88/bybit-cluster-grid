@@ -5,6 +5,7 @@ No second database Store or caller-provided historical completeness authority.
 import csv,gzip,hashlib,json,os,re,tempfile,time,uuid
 from contextlib import contextmanager
 from datetime import datetime,timezone
+from decimal import Decimal
 from pathlib import Path
 from market_math import decimal_epoch_units
 from .archive_file_lock import guard_archive_destination
@@ -45,6 +46,8 @@ def parse_archive_events(snapshot,symbol):
         for row in reader:
             if 'symbol' in row and row['symbol']!=symbol:raise ValueError('archive symbol mismatch')
             microseconds=decimal_epoch_units(row['timestamp'],6)
+            if Decimal(row['timestamp'])!=Decimal(f'{microseconds}E-6'):
+                raise ValueError('ARCHIVE_TIMESTAMP_NOT_EXACT_US')
             yield execution_record(Trade(symbol,microseconds//1000,row['price'],row['size'],row['side'],row['trdMatchID'],ts_us=microseconds))
 
 def import_identity(sha,symbol):
@@ -82,10 +85,14 @@ class ArchiveImporter:
         with blob_snapshot(self.root,archive['locator'],archive['blob_sha256'],int(archive['blob_bytes'])) as snapshot:
             audit=audit_trade_gzip(snapshot)
             if not audit.valid or audit.rows!=int(archive['rows']):raise ValueError('archive audit drift')
-            start,end=int(archive['start_row']),int(archive['end_row']);events=[]
+            start,end=int(archive['start_row']),int(archive['end_row']);events=[];count=0
+            # Revalidate the entire immutable source before any replay effect.
+            # Keep only the bounded pending batch; a later invalid row must
+            # not turn an old prefix into an accepted strict-v2 observation.
             for index,event in enumerate(parse_archive_events(snapshot,observation['instrument']['symbol'])):
+                count=index+1
                 if start<=index<end:events.append(event)
-                if index+1>=end:break
+            if count!=audit.rows:raise ValueError('archive adapter row count mismatch')
             if events!=payload['events'] or digest_json(events)!=archive['events_sha256']:raise ValueError('archive WAL content drift')
             result=await self.store.store_archive_batch(observation_bytes=raw,events=events)
             self._require_commit(result,raw)

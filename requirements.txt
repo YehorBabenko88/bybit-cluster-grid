@@ -1,5 +1,5 @@
 aiohttp>=3.10
-websockets>=13.0
+websockets>=15,<16
 asyncpg>=0.30
 psutil>=6.0
 pydantic>=2.8

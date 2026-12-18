@@ -1,6 +1,16 @@
 """Caller-declared history query windows; no availability, writer or provider client.
 
 Original planning roles: Strattester13998 readiness.py. Math alone aligns grids.
+
+Provenance: ported verbatim (code unchanged) from donor strattester, branch
+claude/f2-deps-strattester-20261125 (7a25df9b), path market_data/history_planning.py,
+blob 23ba5997e3a00ec3784d6131edf4ae03b4582c81; the same blob is on
+codex/market-data-declared-history-combined-20261120 and Grid branch
+claude/b1-market-data-relocation-20261125. Grid successor of Strattester
+marketdata/readiness.py requirements_for_instrument and history_planner.py.
+Grid window alignment is delegated to the Math public API
+market_math.history_window_ms; without it planning refuses
+(MATH_HISTORY_WINDOW_CAPABILITY_REQUIRED) instead of guessing.
 """
 from dataclasses import dataclass,field
 import re

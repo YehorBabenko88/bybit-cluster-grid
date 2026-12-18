@@ -3,7 +3,8 @@ sys.path.insert(0,os.environ.get('UNIFIED_SOURCE_ROOT',str(pathlib.Path(__file__
 from grid.deployment_agent import DeploymentAgent,assert_ephemeral_scope
 from unified_system.release_manifest import canonical
 
-NAMES=('unified-system','grid','strattester','math','meta_analyse','terminan')
+# Four receiving modules (unified-system MODULE_IDS); market_data is this Grid repository.
+NAMES=('unified_system','market_data','math','terminan')
 
 def package(root,release='r1',sequence=1):
     with tempfile.TemporaryDirectory(prefix='mission3-source-') as temp:
@@ -20,7 +21,7 @@ def package(root,release='r1',sequence=1):
             modules[name]=dict(version=str(sequence)+'.0.0',commit=commit,tree=tree,api_major=1,dependencies={},
                 artifact=dict(path='modules/'+name+'.zip',sha256=hashlib.sha256(p.read_bytes()).hexdigest(),bytes=p.stat().st_size),
                 provenance=dict(repository='owner/'+name,run_id='123',attempt=1,workflow_sha=commit))
-    return canonical(dict(schema='unified.release.v3',release_id=release,sequence=sequence,publisher_sha256='d'*64,modules=modules,execution_authority=False,trading_authorized=False))
+    return canonical(dict(schema='unified.release.v4',release_id=release,sequence=sequence,publisher_sha256='d'*64,modules=modules,execution_authority=False,trading_authorized=False))
 
 class Runtime:
     def __init__(self):self.events=[];self.fail=False
@@ -53,12 +54,12 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.apply(package(self.packages,'r2',2))
         self.assertEqual((self.root/'node/current.version').read_text(),'r1')
         self.assertEqual(json.loads((self.root/'node/deployment-state.json').read_text())['status'],'rolled_back')
-        self.assertTrue((self.root/'node/releases/r1/modules/grid/main.txt').exists())
+        self.assertTrue((self.root/'node/releases/r1/modules/market_data/main.txt').exists())
     def test_signature_enrollment_checksum_and_sequence_fail_before_restart(self):
         raw=package(self.packages)
         with self.assertRaises(ValueError):self.agent.apply(raw,b'BAD',{},credential='server-issued')
         with self.assertRaises(ValueError):self.agent.apply(raw,b'VALID',{},credential='client-selected')
-        (self.packages/'grid.zip').write_bytes(b'tamper')
+        (self.packages/'market_data.zip').write_bytes(b'tamper')
         with self.assertRaises(ValueError):self.apply(raw)
         self.assertEqual(self.runtime.events,[])
         self.apply(package(self.packages,'r2',2))
@@ -75,9 +76,9 @@ class AgentTests(unittest.TestCase):
 
     def test_unsafe_archive_rejected_and_recovery_artifacts_preserved(self):
         raw=package(self.packages);m=json.loads(raw)
-        p=self.packages/'grid.zip'
+        p=self.packages/'market_data.zip'
         with zipfile.ZipFile(p,'w') as z:z.writestr('../history/unique','escape')
-        m['modules']['grid']['artifact'].update(sha256=hashlib.sha256(p.read_bytes()).hexdigest(),bytes=p.stat().st_size)
+        m['modules']['market_data']['artifact'].update(sha256=hashlib.sha256(p.read_bytes()).hexdigest(),bytes=p.stat().st_size)
         with self.assertRaises(ValueError):self.apply(canonical(m))
         self.assertFalse((self.root/'node/history/unique').exists());self.assertEqual(self.runtime.events,[])
     def test_missing_authenticated_permit_rejected_before_staging(self):
@@ -105,12 +106,12 @@ class AgentTests(unittest.TestCase):
                 self.setUp()
                 self.apply(package(self.packages));previous=self.root/'node/releases/r1'
                 if fault=='manifest':
-                    raw=json.loads((previous/'unified-release.json').read_bytes());raw['modules']['grid']['version']='9.9.9'
+                    raw=json.loads((previous/'unified-release.json').read_bytes());raw['modules']['market_data']['version']='9.9.9'
                     (previous/'unified-release.json').write_bytes(canonical(raw))
                 elif fault=='signature':(previous/'unified-release.p7s').write_bytes(b'TAMPER')
-                elif fault=='source':(previous/'modules/grid/main.txt').write_text('tamper')
-                elif fault=='capsule':(previous/'capsules/grid/source.bundle').write_bytes(b'TAMPER')
-                else:(previous/'modules/grid/.git/HEAD').write_text('f'*40+'\n')
+                elif fault=='source':(previous/'modules/market_data/main.txt').write_text('tamper')
+                elif fault=='capsule':(previous/'capsules/market_data/source.bundle').write_bytes(b'TAMPER')
+                else:(previous/'modules/market_data/.git/HEAD').write_text('f'*40+'\n')
                 self.runtime.fail=True;before=len(self.runtime.events)
                 with self.assertRaises(ValueError):self.apply(package(self.packages,'r2',2))
                 events=self.runtime.events[before:]
@@ -156,11 +157,11 @@ class AgentTests(unittest.TestCase):
             result=original(*args,**kw);valid[0]=False;return result
         with patch.object(update_manager,'stage_unified_release',side_effect=revoke):
             with self.assertRaises(ValueError):self.apply(raw)
-        target=self.root/'node/releases/r1';(target/'modules/grid/main.txt').write_text('tamper')
+        target=self.root/'node/releases/r1';(target/'modules/market_data/main.txt').write_text('tamper')
         valid[0]=True
         with self.assertRaises(ValueError):self.apply(raw)
         self.assertEqual(self.runtime.events,[])
-        self.assertTrue((target/'capsules/grid/artifact.zip').exists())
+        self.assertTrue((target/'capsules/market_data/artifact.zip').exists())
 
     def test_cached_zero_direntry_link_count_uses_fresh_filesystem_metadata(self):
         import contextlib

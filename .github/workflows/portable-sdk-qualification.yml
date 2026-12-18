@@ -57,7 +57,12 @@ jobs:
               git -C $repo config core.fsmonitor false
               if($LASTEXITCODE -ne 0){throw 'LOCAL_CONFIG_FAILED'}
               $beforeStatus=@(git -C $repo status --porcelain --untracked-files=no);$beforeExit=$LASTEXITCODE
-              git -C $repo checkout-index --all --force --index
+              # checkout-index --force skips entries whose index stat is clean, so
+              # files written by actions/checkout under the runner's system
+              # autocrlf could stay CRLF while status reports clean. Rebuild the
+              # index so every tracked path is rewritten as raw committed bytes.
+              Remove-Item -LiteralPath (Join-Path $repo '.git/index') -Force -ErrorAction Stop
+              git -C $repo reset -q --hard HEAD
               if($LASTEXITCODE -ne 0){throw 'RAW_MATERIALIZATION_FAILED'}
               $afterStatus=@(git -C $repo status --porcelain --untracked-files=no);$afterExit=$LASTEXITCODE
               $label='UNIFIED';if($repo -ceq $env:GITHUB_WORKSPACE){$label='GRID'}

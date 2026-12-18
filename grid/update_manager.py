@@ -47,9 +47,26 @@ def install_release(package_path,version,install_root):
         raise
     return target
 
+# Four receiving modules after donor (strattester/meta_analyse) dissolution: the
+# unified-system MODULE_IDS release roster (market_data is this Grid repository).
+RECEIVING_MODULES=("unified_system","market_data","math","terminan")
+# Read-only upgrade compatibility: already-installed historical six-module releases
+# used these hyphenated ids. They are recognised for rollback/retention only; their
+# donor directories (strattester, meta_analyse) are never required.
+LEGACY_RELEASE_MODULES=("unified-system","grid","math","terminan")
+DONOR_MODULE_IDS=frozenset({"strattester","meta_analyse","meta-analyse"})
+
+def require_receiving_roster(modules):
+    """New install/upgrade paths may target exactly the four receiving modules."""
+    names=set(modules)
+    if names&DONOR_MODULE_IDS:raise ValueError("retired donor module in release roster")
+    if names!=set(RECEIVING_MODULES):raise ValueError("release roster must be the four receiving modules")
+    return modules
+
 def _release_runnable(target):
     target=pathlib.Path(target)
-    return ((target/"unified-release.json").is_file() and all((target/"modules"/name).is_dir() for name in ("unified-system","grid","strattester","math","meta_analyse","terminan")) or
+    return ((target/"unified-release.json").is_file() and
+            any(all((target/"modules"/name).is_dir() for name in roster) for roster in (RECEIVING_MODULES,LEGACY_RELEASE_MODULES)) or
             (target/"run_worker.py").exists() or
             (target/"run_coordinator.py").exists() or
             (target/"grid"/"coordinator.py").exists())
@@ -176,6 +193,7 @@ def stage_unified_release(artifacts, manifest, manifest_bytes, install_root,*,gi
     Windows path aliases, duplicate casefold names or replacing releases.
     """
     import io,re,stat,tempfile
+    require_receiving_roster(manifest['modules'])
     root=pathlib.Path(install_root);releases=root/'releases';releases.mkdir(parents=True,exist_ok=True)
     version=manifest['release_id'];target=releases/version
     if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{0,79}',version):raise ValueError('release id')

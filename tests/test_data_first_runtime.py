@@ -21,8 +21,8 @@ def fixture(tmp_path):
  service=tmp_path/'service';service.mkdir();root=service/'code';state=service/'state';state.mkdir();files={}
  def file(name):
   p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'pinned fixture');files[name]={'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'bytes':p.stat().st_size};return p
- python=file('python/python.exe');file('sources/grid/owned.txt');file('sources/unified-system/unified_system/service_entry.py');file('sources/strattester/strattester/engine/grid_data_first_worker.py');(root/'dependencies/site-packages').mkdir(parents=True)
- manifest={'files':files,'sources':{'grid':{'root':'sources/grid','commit':'d'*40},'strattester':{'root':'sources/strattester','commit':'a'*40,'version':'0.1.0'},'unified-system':{'root':'sources/unified-system'}}}
+ python=file('python/python.exe');file('sources/grid/owned.txt');file('sources/unified-system/unified_system/service_entry.py');file('sources/market_data/grid/data_first_worker.py');(root/'dependencies/site-packages').mkdir(parents=True)
+ manifest={'files':files,'sources':{'grid':{'root':'sources/grid','commit':'d'*40},'market_data':{'root':'sources/market_data','commit':'a'*40,'version':'0.1.0'},'unified-system':{'root':'sources/unified-system'}}}
  config={'state_root':str(state),'release_id':'test','programs':{'grid':{'argv':[str(python)],'external_file_pins':{}}}}
  capability=dict(schema='unified.data-first-runtime.v1',source_commit='a'*40,strategy_fingerprints=['b'*64],categories=['linear'],network_scope='BYBIT_PUBLIC_GET_ONLY',workspace_relative='data-first',limits=dict(timeout_seconds=10,ram_limit_mb=128,max_pages=1,max_observations=1000,requests_per_second=2))
  class Grant:
@@ -137,7 +137,7 @@ def test_second_child_readmission_change_rejects_before_claim_or_spawn(tmp_path,
  def observed(g):
   calls.append(True);config,manifest=readmit(g)
   if change:
-   if changed=='source':manifest['sources']['strattester']['commit']='c'*40
+   if changed=='source':manifest['sources']['market_data']['commit']='c'*40
    else:config['release_id']='changed'
   return config,manifest
  admission=runtime.ProtectedDataFirstAdmission(grant,observed)
