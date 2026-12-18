@@ -43,6 +43,7 @@ from .scientific_service import ScientificResearchService
 from .historical_science_import import import_historical_science
 from .system_lifecycle import get_phase,advance_phase,phase_capabilities,PHASES
 from . import compute_jobs
+from . import market_api
 
 log=logging.getLogger("coordinator")
 app=FastAPI(title="Bybit Cluster Grid Coordinator")
@@ -455,6 +456,10 @@ async def node_auth(node_id,credential,fleet_token):
     if credential and await authenticate_agent(db.pool,node_id,credential):
         return
     auth(fleet_token)
+
+# Read-only market data API consumed by other modules (Terminan) instead of SQL.
+# Live trades stay on market_data.live_gateway, so no live hub is attached here.
+app.include_router(market_api.build_router(lambda: db.pool, auth))
 
 # Math compute jobs (math.backtest.v1) on the ML job queue: Terminan routes
 # under /compute/jobs (shared token) and the leased-node history route.
