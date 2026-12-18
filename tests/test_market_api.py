@@ -210,3 +210,48 @@ def test_research_results_read_only(tmp_path):
     assert TestClient(missing).get("/market/v1/research", params={"symbol": "BTCUSDT"},
                                    headers=h).json()["results"] == []
     assert not (tmp_path / "none.sqlite3").exists()
+
+
+def test_research_store_comes_only_from_explicit_configuration(tmp_path, monkeypatch):
+    """Backtests belong to Math: Grid never imports a backtest engine to locate
+    results; it serves only an explicitly configured read-only store."""
+    import sqlite3
+    from fastapi.testclient import TestClient
+
+    db = tmp_path / "configured.sqlite3"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE research_results(run_id TEXT, symbol TEXT, strategy_id TEXT,"
+                " strategy_version TEXT, created_at REAL, metrics TEXT)")
+    con.execute("INSERT INTO research_results VALUES('m1','BTCUSDT','s','1',1.0,'{}')")
+    con.commit(); con.close()
+
+    app = FastAPI()
+    app.include_router(market_api.build_router(lambda: None, lambda token: None))
+    client = TestClient(app)
+    monkeypatch.delenv(market_api.RESULTS_PATH_ENV, raising=False)
+    assert client.get("/market/v1/research", params={"symbol": "BTCUSDT"}).json()["results"] == []
+    monkeypatch.setenv(market_api.RESULTS_PATH_ENV, str(db))
+    assert [r["run_id"] for r in client.get("/market/v1/research",
+                                            params={"symbol": "BTCUSDT"}).json()["results"]] == ["m1"]
+    assert "backtest" not in market_api.build_router.__code__.co_names
+
+
+def test_live_route_without_hub_refuses():
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    app = FastAPI()
+    app.include_router(market_api.build_router(lambda: None, lambda token: None))
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/market/v1/live?symbols=BTCUSDT") as ws:
+                ws.receive_json()
+    assert exc.value.code == 4503
+
+
+def test_coordinator_serves_market_api_routes():
+    from grid.coordinator import app
+
+    paths = set(app.openapi()["paths"])
+    for name in ("instruments", "candles", "footprint", "derivatives", "overview", "nodes", "research"):
+        assert "/market/v1/" + name in paths

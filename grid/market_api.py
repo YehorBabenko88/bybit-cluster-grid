@@ -1,9 +1,10 @@
 """Read-only market data API: the only way other modules read Grid's data.
 
-Terminan, Meta and Strattester consume these endpoints instead of opening
-Grid's PostgreSQL or the backtest result store directly. Besides market
-data the router serves fleet nodes, backtest (formerly Strattester) results,
-derivatives metrics, a market overview and the live trade/order-book WebSocket. Higher timeframes are rolled up from the stored
+Terminan consumes these endpoints instead of opening Grid's PostgreSQL or a
+result store directly. Besides market data the router serves fleet nodes, an
+explicitly configured read-only research result store
+(``GRID_RESEARCH_RESULTS_DB``), derivatives metrics, a market overview and,
+when a live hub is supplied, the live trade/order-book WebSocket. Higher timeframes are rolled up from the stored
 1m candles; the POC of a rolled-up candle comes from the summed footprint
 through Math's ``volume_profile_poc`` (footprint tie policy: lowest price).
 """
@@ -77,7 +78,7 @@ SELECT run_id, symbol, strategy_id, strategy_version, created_at, metrics
 FROM research_results WHERE symbol=? ORDER BY created_at DESC LIMIT ?
 """
 MAX_RESULTS = 200
-BACKTEST_ROOT_ENV = "GRID_BACKTEST_ROOT"
+RESULTS_PATH_ENV = "GRID_RESEARCH_RESULTS_DB"
 
 FOOTPRINT_WINDOW_SQL = """
 SELECT ts, price, buy_volume, sell_volume, delta, volume, buy_count, sell_count
@@ -196,7 +197,7 @@ def group_profiles(rows):
 
 
 def read_results(path, symbol, limit):
-    """Read Strattester's result store read-only. Missing store -> []."""
+    """Read a research result store read-only. Missing store -> []."""
     if not path or not os.path.isfile(path):
         return []
     con = sqlite3.connect(f"file:{os.path.abspath(path)}?mode=ro", uri=True, timeout=5)
@@ -360,11 +361,9 @@ def build_router(get_pool, authenticate, results_path=None, live_hub=None):
         authenticate(x_grid_token)
         validate_symbol(symbol)
         count = bounded(limit, MAX_RESULTS)
-        if results_path is not None:
-            path = results_path
-        else:
-            from .backtest.service import results_path as backtest_results
-            path = str(backtest_results(os.environ.get(BACKTEST_ROOT_ENV, "backtest")))
+        # Backtests are computed by Math (scheduled through grid.compute_jobs);
+        # Grid only serves an explicitly configured read-only result store.
+        path = results_path if results_path is not None else os.environ.get(RESULTS_PATH_ENV, "")
         try:
             rows = await asyncio.to_thread(read_results, path, symbol, count)
         except sqlite3.Error:

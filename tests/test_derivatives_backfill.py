@@ -20,7 +20,7 @@ def test_parse_rows_per_dataset_skips_bad_rows():
 @pytest.mark.skipif(not os.environ.get("POSTGRES_DSN"), reason="needs POSTGRES_DSN")
 def test_backfill_pages_back_and_merges_datasets_into_one_row():
     import asyncpg
-    from grid.backtest.market_store import load_from_grid
+    from grid.compute_history import build_market_history
 
     schema = "deriv_" + uuid.uuid4().hex[:8]
     dsn = os.environ["POSTGRES_DSN"]
@@ -44,6 +44,12 @@ def test_backfill_pages_back_and_merges_datasets_into_one_row():
           INSERT INTO instruments VALUES ('BTCUSDT','Trading','{"launch_time":"0"}');""")
         try:
             await db.seed(pool, ["BTCUSDT"], datasets=("mark_price", "premium_index"))
+            # Kline backfill workers share market_backfill_state; they claim only
+            # numeric intervals and never take a derivatives dataset row.
+            from grid import market_backfill as grid_klines
+            from market_data import market_backfill as md_klines
+            assert await grid_klines.claim_backfill(pool) is None
+            assert await md_klines.claim_backfill(pool) is None
             pages = {"mark_price": [[["120000", "1", "1", "1", "101"]] * 1000, []],
                      "premium_index": [[["120000", "0", "0", "0", "0.001"]]]}
             calls = []
@@ -55,7 +61,7 @@ def test_backfill_pages_back_and_merges_datasets_into_one_row():
             while (state := await db.claim(pool)) is not None:
                 await db.backfill(pool, "http://x", state, fetch=fetch, pause=0)
             row = await pool.fetchrow("SELECT mark_price, extra FROM derivatives_metrics")
-            store = await load_from_grid(pool, "BTCUSDT", 0, 200_000)
+            store = await build_market_history(pool, "BTCUSDT", 0, 200_000)
             states = await pool.fetch("SELECT timeframe, status FROM market_backfill_state ORDER BY 1")
             return calls, row, store, [tuple(s) for s in states]
         finally:
@@ -65,6 +71,7 @@ def test_backfill_pages_back_and_merges_datasets_into_one_row():
     calls, row, store, states = asyncio.run(scenario())
     assert ("mark_price", 119999) in calls
     assert str(row["mark_price"]) == "101" and '"premium_index": "0.001"' in row["extra"]
-    assert [r["value"] for r in store.iter_rows("BTCUSDT", "premium_index")] == [0.001]
-    assert [r["value"] for r in store.iter_rows("BTCUSDT", "mark_price")] == [101.0]
+    # Grid hands this history to Math as math.backtest.market-history.v1: both
+    # datasets land in one derivatives row for the same timestamp.
+    assert store["derivatives"] == [{"open_time": 120000, "mark_price": "101", "premium_index": "0.001"}]
     assert states == [("mark_price", "done"), ("premium_index", "done")]

@@ -41,6 +41,15 @@ class LocalArtifactStore:
         return {"id":aid,"storage_uri":self.scheme+str(aid),
                 "bytes":int(size),"sha256":str(sha256)}
 
+    def path_for_uri(self,uri):
+        """Owned local path of an artifact://local URI (read side of put/adopt)."""
+        if not str(uri).startswith(self.scheme):
+            raise ValueError("not a local artifact URI")
+        p=self._path(str(uri)[len(self.scheme):]).resolve()
+        if os.path.commonpath([str(p),str(self.root)])!=str(self.root):
+            raise ValueError("artifact path escaped owned root")
+        return p
+
     def delete_uri(self,uri):
         if not str(uri).startswith(self.scheme):
             raise ValueError("refusing to delete non-local artifact URI")

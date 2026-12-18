@@ -35,6 +35,8 @@ def parse_book_levels(levels, *, snapshot=False):
     for level in levels:
         if not isinstance(level,(list,tuple)) or len(level)!=2:
             raise ValueError("invalid orderbook level shape")
+        if isinstance(level[0],bool) or isinstance(level[1],bool):
+            raise ValueError("invalid orderbook price or size")
         try:
             price=float(level[0]); qty=float(level[1])
         except (TypeError,ValueError,OverflowError) as exc:

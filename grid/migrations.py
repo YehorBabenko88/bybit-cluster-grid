@@ -1,4 +1,5 @@
 import logging
+from .telegram_ingress_migration import MIGRATION49SQL
 log=logging.getLogger("migrations")
 
 MIGRATIONS=[
@@ -480,9 +481,31 @@ created_at timestamptz NOT NULL DEFAULT now())""",
 ON scientific_method_events(method_key,source_event_id)
 WHERE source_event_id IS NOT NULL"""
 ])
+,(47,"source_owned_immutable_minutes",[
+"""CREATE TABLE IF NOT EXISTS provenance_minutes(
+fingerprint text PRIMARY KEY CHECK(fingerprint ~ '^[0-9a-f]{64}$'),
+content_id text NOT NULL UNIQUE CHECK(content_id ~ '^[0-9a-f]{64}$'),
+symbol text NOT NULL,start_ms bigint NOT NULL,record jsonb NOT NULL,
+created_at timestamptz NOT NULL DEFAULT clock_timestamp())""",
+"CREATE INDEX IF NOT EXISTS provenance_minutes_page ON provenance_minutes(symbol,start_ms,fingerprint)",
+"""CREATE FUNCTION reject_provenance_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'immutable provenance record'; END $$""",
+"""CREATE TRIGGER provenance_minutes_immutable BEFORE UPDATE OR DELETE ON provenance_minutes
+FOR EACH ROW EXECUTE FUNCTION reject_provenance_mutation()"""
+]),
+(48,"grid_data_first_domain_publication",[
+"ALTER TABLE ml_jobs ADD COLUMN IF NOT EXISTS domain_state jsonb",
+"ALTER TABLE ml_jobs ADD COLUMN IF NOT EXISTS domain_result jsonb",
+"ALTER TABLE ml_jobs ADD COLUMN IF NOT EXISTS domain_result_sha256 text",
+"CREATE UNIQUE INDEX IF NOT EXISTS ml_data_first_permanent_dedupe ON ml_jobs(dedupe_key) WHERE job_type='stratt_data_first_v1'"
+]),
+(49,"telegram_durable_actor_admission",MIGRATION49SQL)
 ]
 
 async def apply_migrations(pool):
+    versions = [version for version, _, _ in MIGRATIONS]
+    if any(type(version) is not int or version < 1 for version in versions) or versions != sorted(set(versions)):
+        raise RuntimeError("invalid migration registry")
     async with pool.acquire() as c:
         # Coordinator and ArchivePipeline can cold-start together. Serialize
         # schema upgrades at PostgreSQL itself so both processes never race the

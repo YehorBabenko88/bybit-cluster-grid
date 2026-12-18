@@ -4,6 +4,7 @@ import aiohttp
 import os
 
 from .config import settings
+from .event_clock import validate_event_milliseconds
 from .resources import NODE_ID
 from .segment_wal import SegmentWAL
 from .write_queue import BoundedWriteQueue
@@ -79,7 +80,7 @@ class MicroEventStorage:
             raise BufferError("Grid micro-event WAL critical threshold reached; load shedding required")
         row={
             "symbol":symbol,
-            "event_ts":int(event_ts),
+            "event_ts":validate_event_milliseconds(event_ts),
             "event_type":event_type,
             "payload":payload,
         }

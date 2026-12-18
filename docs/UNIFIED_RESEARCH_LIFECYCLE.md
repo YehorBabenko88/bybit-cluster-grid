@@ -1,6 +1,3 @@
-> Historical note: Strattester is now `grid/backtest` inside Grid and reads Grid's
-> own history; it no longer downloads Bybit data or keeps its own SQLite market store.
-
 # Unified Strattester -> Grid Research Lifecycle
 
 ## Goal

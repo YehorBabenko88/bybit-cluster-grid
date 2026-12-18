@@ -1,4 +1,5 @@
 import aiohttp
+import hashlib
 import os
 from .config import settings
 from .credential_store import node_credential
@@ -50,6 +51,24 @@ class MLTransportClient:
                 "feature_version":first.get("feature_version"),
                 "sample_count":int(first.get("sample_count",0)),"samples":samples}
 
+    async def math_history(self,job,symbol):
+        """Canonical history bytes for one symbol of a leased math job (None: stale lease)."""
+        params={"node_id":self.node_id,"lease_generation":job["lease_generation"]}
+        owned=self.session is None
+        session=self.session or aiohttp.ClientSession()
+        try:
+            async with session.get(settings.coordinator_url+f"/ml/jobs/{job['id']}/math/history/{symbol}",
+                                   params=params,headers=self.headers(),
+                                   timeout=aiohttp.ClientTimeout(total=300)) as r:
+                if r.status==409:return None
+                r.raise_for_status()
+                data=await r.read()
+        finally:
+            if owned:await session.close()
+        if hashlib.sha256(data).hexdigest()!=r.headers.get("x-content-sha256"):
+            raise ValueError("history sha256 mismatch in transfer")
+        return data
+
     async def artifact(self,job,data,sha256):
         params={"node_id":self.node_id,"lease_generation":job["lease_generation"],"sha256":sha256}
         return await self._request("POST",f"/ml/jobs/{job['id']}/artifact",params=params,data=data)
@@ -69,3 +88,12 @@ class MLTransportClient:
         return await self._request("POST",f"/ml/jobs/{job['id']}/finalize",
           json={"node_id":self.node_id,"lease_generation":job["lease_generation"],
                 "artifact_id":artifact_id,"metrics":metrics})
+
+
+class DataFirstTransportClient(MLTransportClient):
+    async def claim(self):
+        x=await self._request('POST','/data-first/claim',json={'node_id':self.node_id})
+        return None if x is None else x.get('job')
+    async def checkpoint(self,job,sequence,state,checkpoint):
+        from .data_first_jobs import request_sha
+        return await self._request('POST',f"/data-first/jobs/{job['id']}/checkpoint",json=dict(node_id=self.node_id,lease_generation=job['lease_generation'],sequence=sequence,state=state,checkpoint=checkpoint,request_sha256=request_sha(job['payload'])))

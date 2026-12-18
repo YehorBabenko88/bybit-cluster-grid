@@ -110,6 +110,9 @@ def test_global_active_is_rejected(monkeypatch):
     ],
 )
 def test_unsafe_node_state_is_rejected(monkeypatch, node, message):
+    # Parameters are built at collection time; refresh the heartbeat so the
+    # case exercises the named unsafe field, not elapsed suite runtime.
+    node = {**node, "last_seen": time.time()}
     writes = install_mocks(monkeypatch)
     with pytest.raises(ValueError, match=message):
         run(server_pilot.begin_server_pilot_validation(
