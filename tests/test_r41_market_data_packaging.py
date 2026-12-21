@@ -10,7 +10,7 @@ class PackagingContract(unittest.TestCase):
 
     def test_selected_math_distribution_only(self):
         deps = self.meta['project']['dependencies']
-        self.assertEqual([x for x in deps if 'math' in x.lower()], ['math-sdk==0.1.1.dev41'])
+        self.assertEqual([x for x in deps if 'math' in x.lower()], ['math-sdk==0.1.2'])
         self.assertEqual(self.meta['project']['requires-python'], '>=3.13,<3.14')
 
     def test_exact_review_build_toolchain(self):

@@ -7,7 +7,7 @@ name = "market-data"
 version = "0.1.0"
 description = "Canonical bounded public market acquisition and read-only historical data service"
 requires-python = ">=3.13,<3.14"
-dependencies = ["aiohttp>=3.10,<4", "psycopg[binary]>=3.2,<4", "websockets>=15,<16", "math-sdk==0.1.1.dev41"]
+dependencies = ["aiohttp>=3.10,<4", "psycopg[binary]>=3.2,<4", "websockets>=15,<16", "math-sdk==0.1.2"]
 
 [project.optional-dependencies]
 ingestion = ["asyncpg>=0.29,<1"]
