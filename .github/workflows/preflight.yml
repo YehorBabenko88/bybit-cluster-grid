@@ -38,7 +38,7 @@ jobs:
       UNIFIED_SOURCE_ROOT: ${{ github.workspace }}/upstream/unified-system
       # Same Math commit as Mission3: Grid's market-data declares math-sdk and
       # both require Python 3.13.
-      MATH_SOURCE_SHA: de428f5583a5277db226ccbdc7c5ccf71dca46b6
+      MATH_SOURCE_SHA: 537e6079b91ecb377f6c00dbd31215a1d10491e1
     strategy:
       matrix:
         python-version:
@@ -68,8 +68,8 @@ jobs:
         run: |
           test "$(git -C upstream/math rev-parse HEAD)" = "$MATH_SOURCE_SHA"
           python -m pip wheel --no-deps -w "$RUNNER_TEMP/math-wheel" ./upstream/math
-          python -m pip install --no-deps "$RUNNER_TEMP"/math-wheel/math_sdk-0.1.1.dev41-py3-none-any.whl
-          cd "$RUNNER_TEMP" && python -I -c "import importlib.metadata as m,market_math;assert m.version('math-sdk')=='0.1.1.dev41'"
+          python -m pip install --no-deps "$RUNNER_TEMP"/math-wheel/math_sdk-0.1.2-py3-none-any.whl
+          cd "$RUNNER_TEMP" && python -I -c "import importlib.metadata as m,market_math;assert m.version('math-sdk')=='0.1.2'"
       - name: Install test dependencies
         run: pip install pytest pytest-asyncio asyncpg
       - name: Compile

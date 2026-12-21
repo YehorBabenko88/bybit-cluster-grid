@@ -32,7 +32,7 @@ jobs:
       MISSION3_TEST_DATABASE_URL: postgresql://grid:grid@127.0.0.1:5432/grid
       UNIFIED_SOURCE_ROOT: ${{ github.workspace }}/upstream/unified-system
       EXPECTED_GRID_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      MATH_SOURCE_SHA: de428f5583a5277db226ccbdc7c5ccf71dca46b6
+      MATH_SOURCE_SHA: 537e6079b91ecb377f6c00dbd31215a1d10491e1
       GRID_REQUIRE_REAL_MATH: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: YehorBabenko88/math
-          ref: de428f5583a5277db226ccbdc7c5ccf71dca46b6
+          ref: 537e6079b91ecb377f6c00dbd31215a1d10491e1
           path: upstream/math
           persist-credentials: false
       - run: python -m pip install -r requirements.txt pytest
@@ -74,11 +74,11 @@ jobs:
               raw=(root/'pyproject.toml').read_bytes()
               receipt=dict(schema='grid.mission3.'+owner+'-wheel.v1',head=head,tree=git('HEAD^{tree}'),filename=wheel.name,bytes=wheel.stat().st_size,sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(),run=os.environ['GITHUB_RUN_ID'],attempt=os.environ['GITHUB_RUN_ATTEMPT'],job=os.environ['GITHUB_JOB'],runner_os=os.environ['RUNNER_OS'],platform=platform.platform(),python=sys.version,pip=importlib.metadata.version('pip'),source_date_epoch=os.environ['SOURCE_DATE_EPOCH'],pyproject_sha256=hashlib.sha256(raw).hexdigest(),build_requires=tomllib.loads(raw.decode('utf-8'))['build-system']['requires'],scope='SDK_BUILD_BYTES_ONLY')
               (wheel_dir/(owner+'-wheel-receipt.json')).write_text(json.dumps(receipt,sort_keys=True)+'\n',encoding='utf-8')
-          record('math',pathlib.Path('upstream/math'),os.environ['MATH_SOURCE_SHA'],'math_sdk-0.1.1.dev41-py3-none-any.whl')
+          record('math',pathlib.Path('upstream/math'),os.environ['MATH_SOURCE_SHA'],'math_sdk-0.1.2-py3-none-any.whl')
           record('grid',pathlib.Path('.'),os.environ['EXPECTED_GRID_SHA'],'market_data-0.1.0-py3-none-any.whl')
           PY
-          python -m pip install --no-deps "$RUNNER_TEMP"/math-wheel/math_sdk-0.1.1.dev41-py3-none-any.whl
-          cd "$RUNNER_TEMP" && python -I -c "import importlib.metadata as m,market_math,sysconfig,pathlib;assert m.version('math-sdk')=='0.1.1.dev41';assert pathlib.Path(market_math.__file__).resolve().is_relative_to(pathlib.Path(sysconfig.get_path('purelib')).resolve())"
+          python -m pip install --no-deps "$RUNNER_TEMP"/math-wheel/math_sdk-0.1.2-py3-none-any.whl
+          cd "$RUNNER_TEMP" && python -I -c "import importlib.metadata as m,market_math,sysconfig,pathlib;assert m.version('math-sdk')=='0.1.2';assert pathlib.Path(market_math.__file__).resolve().is_relative_to(pathlib.Path(sysconfig.get_path('purelib')).resolve())"
       - name: Verify exact source and disposable PostgreSQL18
         run: |
           python - <<'PY'
@@ -112,7 +112,7 @@ jobs:
               assert receipt['runner_os']==os.environ['RUNNER_OS']=='Linux' and receipt['source_date_epoch']=='315532800', 'BUILD_PROFILE_MISMATCH:'+owner
               assert receipt['pyproject_sha256']==hashlib.sha256((root/'pyproject.toml').read_bytes()).hexdigest(), 'BUILD_INPUT_MISMATCH:'+owner
               assert receipt['filename']==wheel.name and receipt['bytes']==wheel.stat().st_size and receipt['sha256']==hashlib.sha256(wheel.read_bytes()).hexdigest(), 'WHEEL_DIGEST_MISMATCH:'+owner
-          verify('math',pathlib.Path('upstream/math'),os.environ['MATH_SOURCE_SHA'],'math_sdk-0.1.1.dev41-py3-none-any.whl')
+          verify('math',pathlib.Path('upstream/math'),os.environ['MATH_SOURCE_SHA'],'math_sdk-0.1.2-py3-none-any.whl')
           verify('grid',pathlib.Path('.'),os.environ['EXPECTED_GRID_SHA'],'market_data-0.1.0-py3-none-any.whl')
       - name: Record exact source evidence
         if: always()
@@ -142,7 +142,7 @@ jobs:
         with:
           name: mission3-math-wheel-${{ env.MATH_SOURCE_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/math-wheel/math_sdk-0.1.1.dev41-py3-none-any.whl
+            ${{ runner.temp }}/math-wheel/math_sdk-0.1.2-py3-none-any.whl
             ${{ runner.temp }}/math-wheel/math-wheel-receipt.json
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
